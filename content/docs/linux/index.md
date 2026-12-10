@@ -48,6 +48,9 @@ too. Reports are very welcome in
 | **Experimental over USB** | iPhone and iPad on a USB cable through usbmuxd (`od-sender run --usb`). Tried on an iPad with Arch / KDE; see [Over a USB cable](/docs/linux/usage/#over-a-usb-cable-iphone-and-ipad) |
 | **Existing outputs only** | niri, COSMIC, river, labwc, Wayfire and similar: `od-sender run --output <name>` streams an output you created yourself, if the compositor offers the screen-capture and virtual-pointer protocols `od-sender doctor` lists |
 | **Not supported yet** | Hyprland older than 0.55, Flatpak, SteamOS Gaming Mode, USB cable to Android, HEVC, audio, mirror mode, Apple Pencil double-tap/squeeze/barrel roll, pinch-to-zoom |
+| **Experimental, patched niri** | **niri with virtual outputs** ([PR #3800](https://github.com/niri-wm/niri/pull/3800), not merged): the sender creates and removes the display at the receiver's planned output size. Verified headless; see [niri](/docs/linux/desktops/#niri-virtual-outputs) |
+| **Existing outputs only** | COSMIC, river, labwc, Wayfire and similar: `od-sender run --output <name>` streams an output you created yourself, if the compositor offers the screen-capture and virtual-pointer protocols `od-sender doctor` lists |
+| **Not supported yet** | Hyprland older than 0.55, Flatpak, SteamOS Gaming Mode, USB cable to Android, HEVC, Apple Pencil pressure (mapped to a plain pointer), audio, mirror mode |
 
 Prebuilt tarballs exist for **x86_64** and **aarch64**. On an unsupported
 desktop `od-sender` exits with a message that names what is missing.
