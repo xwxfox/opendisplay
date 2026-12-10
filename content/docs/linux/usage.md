@@ -3,7 +3,7 @@ title: Use the Linux sender
 nav: Usage
 description: First run of od-sender, picking a receiver, using several devices, putting a workspace on the receiver, and starting the OpenDisplay Linux sender on login.
 order: 2
-updated: 2026-12-10
+updated: 2026-12-11
 ---
 
 ## First run

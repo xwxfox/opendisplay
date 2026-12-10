@@ -3,7 +3,7 @@ title: OpenDisplay on Linux
 nav: Linux
 description: The OpenDisplay Linux sender extends a Linux desktop onto an iPhone, iPad, Android device or spare Mac; the Linux receiver makes a Linux machine the display.
 order: 10
-updated: 2026-12-10
+updated: 2026-12-11
 ---
 
 ## What the Linux sender does
@@ -48,7 +48,7 @@ too. Reports are very welcome in
 | **Experimental over USB** | iPhone and iPad on a USB cable through usbmuxd (`od-sender run --usb`). Tried on an iPad with Arch / KDE; see [Over a USB cable](/docs/linux/usage/#over-a-usb-cable-iphone-and-ipad) |
 | **Experimental, patched niri** | **niri with virtual outputs** ([PR #3800](https://github.com/niri-wm/niri/pull/3800), not merged): the sender creates and removes the display at the receiver's native resolution. Verified headless; see [niri](/docs/linux/desktops/#niri-virtual-outputs) |
 | **Existing outputs only** | COSMIC, river, labwc, Wayfire and similar: `od-sender run --output <name>` streams an output you created yourself, if the compositor offers the screen-capture and virtual-pointer protocols `od-sender doctor` lists |
-| **Not supported yet** | Hyprland older than 0.55, Flatpak, SteamOS Gaming Mode, USB cable to Android, HEVC, audio, mirror mode |
+| **Not supported yet** | Hyprland older than 0.55, Flatpak, SteamOS Gaming Mode, USB cable to Android, HEVC, audio, mirror mode, Apple Pencil double-tap/squeeze/barrel roll, pinch-to-zoom |
 
 Prebuilt tarballs exist for **x86_64** and **aarch64**. On an unsupported
 desktop `od-sender` exits with a message that names what is missing.

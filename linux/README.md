@@ -42,7 +42,7 @@ Reports are very welcome ([#299](https://github.com/peetzweg/opendisplay/issues/
 | **Experimental on X11** | **Any desktop on Xorg** with a free video connector (expected on most Intel and AMD laptops). Tried on KDE Plasma 5.27, Intel Iris Xe, with an iPhone; see [X11](#x11) |
 | **Experimental, patched niri** | **niri with virtual outputs** ([niri PR #3800](https://github.com/niri-wm/niri/pull/3800), not merged): the sender creates and removes the virtual display itself at the iPad's native resolution. Verified headless; see [niri](#niri-virtual-outputs) |
 | **Existing outputs only** | COSMIC, river, labwc, Wayfire and similar: `od-sender run --output <name>` streams an output you created yourself, if the compositor offers the screen-capture and virtual-pointer protocols `od-sender doctor` lists |
-| **Not supported yet** | Hyprland older than 0.55, Flatpak, SteamOS Gaming Mode, USB cable to Android, HEVC, audio, mirror mode |
+| **Not supported yet** | Hyprland older than 0.55, Flatpak, SteamOS Gaming Mode, USB cable to Android, HEVC, audio, mirror mode, Apple Pencil double-tap/squeeze/barrel roll, pinch-to-zoom |
 
 On an unsupported desktop `od-sender` exits with a message that names what is
 missing.
@@ -393,16 +393,25 @@ od-sender run --to iPad --backend niri
 ```
 
 The sender creates an `od-xxxxxx` output at the receiver's stream resolution
-and refresh rate (an 11-inch iPad Pro gets 2732x2048 @120, not a scaled
-1920x1080), sets the scale and position like on the other desktops, captures
-it with ext-image-copy-capture and removes it on exit. `od-sender clean`
-removes one left behind by `kill -9`. Auto-detection picks niri when
+and refresh rate (a 2420x1668 iPad Pro in landscape gets 2420x1668 @120, not a
+scaled 1920x1080), sets the scale and position like on the other desktops,
+captures it with ext-image-copy-capture and removes it on exit. `od-sender
+clean` removes one left behind by `kill -9`. Auto-detection picks niri when
 `NIRI_SOCKET` is set and its socket answers; a stock niri is refused with a
 message that names the PR, and `--output <name>` still works for an output
 you create yourself.
 
-The backend and the Pencil device are tested headless with
-`linux/testbench/niri-smoke.sh <od-sender>`; see [Development](#development).
+The patched niri must be the **running session compositor**. A nested niri
+uses the winit backend, which returns `virtual outputs are not supported on
+the Winit backend`; log out and start the patched build as your session (or
+run it on a spare TTY) for the backend to create anything.
+
+The pen is mapped into the virtual output automatically. niri 26.04 has no
+per-device tablet mapping, so a global `input { tablet { map-to-output "…" }
+}` rule sends **every** pen to that output instead; remove the rule (or point
+it at the `od-` output) for the pen to land on the iPad. The backend and the
+Pencil device are tested headless with `linux/testbench/niri-smoke.sh
+<od-sender>`; see [Development](#development).
 
 ### Apple Pencil
 
@@ -433,11 +442,33 @@ pins tablets globally (`input { tablet { map-to-output "…" } }`), the pen
 follows that rule; remove it, or point it at the `od-` output, for the pen to
 land on the iPad on its own.
 
+Under Wayland the drawing app must itself be a Wayland client. Qt apps such
+as Krita sometimes start under XWayland, which does not carry tablet pressure
+or tilt (the pen then acts like a mouse). `libqxcb.so` in
+`/proc/<pid>/maps` means XWayland; start the app with
+`QT_QPA_PLATFORM=wayland` instead, for example `QT_QPA_PLATFORM=wayland
+krita`. Krita's Tablet Tester (Settings → Configure Krita → Tablet Settings)
+shows `Stylus press`/`move`/`release`, pressure and tilt when it works.
+
+On X11 the same `OpenDisplay Pen` device is picked up by Xorg's libinput
+driver and delivered through XInput2; `xinput list` should list it, and
+`od-sender doctor` checks `/dev/uinput` there too. The pen map uses the X
+screen's root rectangle. This path has unit tests but no real Xorg session on
+the development machine yet, so please report how it behaves.
+
 `od-sender dev pen` creates the device and prints its `/dev/input/eventN`;
 `od-sender dev pen --stroke` also sends one hover, down, move and up with a
 pressure and tilt ramp, which you can watch in Krita, Xournal++ or `evtest`.
-On X11 the same device is picked up through XInput2. KDE Plasma and GNOME
-backends do not map pencil events yet: their input APIs carry no pressure.
+KDE Plasma and GNOME backends do not map pencil events yet: their input APIs
+carry no pressure.
+
+**Pencil buttons and pinch-to-zoom are not supported yet.** The app has no
+`UIPencilInteraction`, so the Pencil 2 double-tap and Pencil Pro squeeze never
+reach the host (the original Pencil has neither), and it sends `rotation: 0`
+for Pencil Pro barrel roll. Pinch is not in the app or the protocol either:
+two fingers are a scroll pan and `touch` is single-point. Both need an iPad
+app and protocol change; Linux is not the blocker (buttons would map to
+`BTN_STYLUS`/`BTN_STYLUS2`, gestures to `zwp_pointer_gestures_v1`).
 
 ### Hyprland permissions
 

@@ -4,7 +4,7 @@ Branch: `feat/linux-pencil`
 Upstream: https://github.com/peetzweg/opendisplay
 Local niri test build: `/home/jay/projects/niri-virtual` (PR #3800, see below)
 
-## Status (2026-12-10)
+## Status (2026-12-11)
 
 Implemented on this branch:
 
@@ -25,7 +25,7 @@ Implemented on this branch:
 
 Verified:
 
-- `cargo test -p od-sender`: 235 tests pass, including the real uinput device
+- `cargo test -p od-sender`: 236 tests pass, including the real uinput device
   test on this host (`/dev/uinput` is writable). udev classifies the device
   `ID_INPUT_TABLET=1`, `ID_INPUT_WIDTH_MM=300`, `ID_INPUT_HEIGHT_MM=225` for
   a 4:3 output; `device/properties` has the `INPUT_PROP_DIRECT` bit.
@@ -46,11 +46,18 @@ Verified:
   sender exits, `kill -9` leaves it and `clean` removes it, and the pen
   device appears and is removed. A `dev smoke --resize 2048x2732` also
   reconfigures in place to portrait.
+- Real iPad Pro 11-inch (M4, 1668x2420, scale 1.72) over Wi-Fi, mirroring
+  DP-1 (adopt mode) with Krita 6.0.5. Krita first ran under XWayland and the
+  pen acted like a mouse; relaunching with `QT_QPA_PLATFORM=wayland` fixed
+  it. Krita's Tablet Tester then showed `Stylus press`/`move`/`release`,
+  pressure 0-100%, tilt `TX`/`TY` and proximity; the user reported drawing
+  as "quite smooth". This validates the pen end to end on the running stock
+  niri.
 - The headless niri runs without a logind seat, so it cannot open the uinput
-  event node; the pen is therefore checked at the kernel/udev level and via
-  `dev pen`, not delivered to a drawing app. The running user session's niri
-  did open the device (observed fd for the uinput node). One real iPad stroke
-  test in Krita/Xournal++ on the user's session is still outstanding.
+  event node; there the pen is checked at the kernel/udev level and via
+  `dev pen`. The native-resolution niri virtual-output session test is still
+  pending (the user's session runs stock niri; the headless smoke covers the
+  backend).
 
 Known limits:
 
@@ -60,7 +67,52 @@ Known limits:
   automatic layout mapping.
 - KDE and GNOME input sinks do not map pencil events (their input APIs carry
   no pressure).
-- Pinch-to-zoom remains out of scope: the `Touch` protocol is single-point.
+- Pinch-to-zoom: see "Pencil buttons and gestures" below.
+
+## Pencil buttons and gestures (not implemented)
+
+- No `UIPencilInteraction` anywhere in the Swift app: Pencil 2 double-tap and
+  Pencil Pro squeeze are not captured. The first-generation Pencil has no
+  double-tap; Pencil 2 adds it; Pencil Pro adds squeeze and barrel roll.
+- `Pencil.rotation` exists on the wire but the app always sends 0
+  (`Shared/StreamReceiver.swift:1156`; TODO at
+  `iOS/OpenSidecarPhoneApp.swift:1248`). `UITouch.rollAngle` (iOS 17.5+)
+  would fill it. The protocol has no button field.
+- Pinch-to-zoom: the app's only two-finger gesture is a pan that becomes
+  `scroll` (`didTwoFingerPan`); `touch` is a single point. The protocol has
+  no pinch message. `portalGesture` is sender-to-receiver for the Mac
+  trackpad portal, not receiver-to-sender.
+- To add buttons: app `UIPencilInteraction` + a `buttons` field (or a
+  `pencilButton` message), Linux `BTN_STYLUS`/`BTN_STYLUS2`. To add barrel
+  roll: fill `rotation` and add `ABS_Z` to the uinput pen (libinput
+  rotation_z). To add pinch: app pinch recognizer + a new gesture message +
+  Linux `zwp_pointer_gestures_v1` or an app shortcut. Buttons and roll are
+  small; pinch is a protocol + app + target-app feature.
+
+## X11
+
+The pen is implemented in `backend/x11/input.rs`: the same uinput device,
+mapped into the virtual display's root rectangle; Xorg's libinput driver
+delivers it through XInput2. The mapping has a unit test. A live Xorg test
+was not possible here: `Xorg.wrap` refuses a non-console user and Xvfb has
+no libinput. Needs a real X11 session; `xinput list` should show
+"OpenDisplay Pen".
+
+## niri specifics
+
+- Needs a niri with PR #3800, running as the session compositor; nested
+  (winit) returns `virtual outputs are not supported on the Winit backend`.
+  `NIRI_SOCKET` is the auto-detection key.
+- The output is created at the receiver's pixel size and refresh rate, with
+  `--scale` and `--position`, captured via ext-image-copy-capture.
+- Pen mapping: the sender maps the receiver surface into the output's share
+  of the global layout. niri 26.04 has only a global `input { tablet {
+  map-to-output "…" } }` rule (no per-device tablet sections), which wins
+  over that mapping; remove it or point it at the `od-` output.
+- `kill -9` leaves the output; `od-sender clean` removes it. Normal exit
+  removes it via `RemoveVirtualOutput`.
+- Headless test: `NIRI_BIN=... OD_RECEIVER=... testbench/niri-smoke.sh
+  target/release/od-sender`.
 
 ## Goal
 
@@ -73,6 +125,7 @@ Known limits:
 ## What already exists
 
 The iPad app and protocol are done. The Linux sender drops the pen data.
+(This is the starting state; see Status for what changed.)
 
 - iPad sends `pencil` when the sender advertises protocol `pv >= 3`:
   `iOS/OpenSidecarPhoneApp.swift:1211` (`routeTouches`), `Mac/InputInjector.swift:133`

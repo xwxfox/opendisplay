@@ -3,7 +3,7 @@ title: Linux desktop notes
 nav: Desktops
 description: How the OpenDisplay Linux sender works on Hyprland, niri, Sway, KDE Plasma, GNOME and X11, what each desktop needs, how Apple Pencil pressure and tilt work, and how to stream an existing output on other compositors.
 order: 4
-updated: 2026-12-10
+updated: 2026-12-11
 ---
 
 `od-sender` detects your desktop and creates the virtual display with that
@@ -175,12 +175,18 @@ to spare.
 niri 26.04 has no virtual outputs; [PR
 #3800](https://github.com/niri-wm/niri/pull/3800) adds them. With a niri built
 from that branch, `od-sender run --backend niri` creates an `od-xxxxxx` output
-at the receiver's stream resolution and refresh rate (an iPad Pro gets
-2732x2048 @120, not a scaled 1920x1080), applies `--scale` and `--position`,
-captures it and removes it on exit. `od-sender clean` removes one left by
-`kill -9`. Auto-detection picks niri when `NIRI_SOCKET` is set; a stock niri
-is refused with a message that names the PR, and `--output <name>` streams an
-output you create yourself. The backend is verified headless with
+at the receiver's stream resolution and refresh rate (a 2420x1668 iPad Pro in
+landscape gets 2420x1668 @120, not a scaled 1920x1080), applies `--scale` and
+`--position`, captures it and removes it on exit. `od-sender clean` removes
+one left by `kill -9`. Auto-detection picks niri when `NIRI_SOCKET` is set; a
+stock niri is refused with a message that names the PR, and `--output
+<name>` streams an output you create yourself.
+
+The patched build must be the **running session compositor**: a nested niri
+uses the winit backend, which cannot create virtual outputs. The pen is
+mapped into the virtual output automatically; niri 26.04 has no per-device
+tablet mapping, so a global `input { tablet { map-to-output "…" } }` rule
+sends every pen to that output instead. The backend is verified headless with
 `linux/testbench/niri-smoke.sh`; reports from real sessions are welcome.
 
 ## Apple Pencil
@@ -202,9 +208,27 @@ or `sudo usermod -aG input "$USER"` and log in again. `od-sender doctor`
 reports the permission. The pen is aimed at the virtual display through your
 desktop layout automatically; if niri's config pins tablets globally
 (`input { tablet { map-to-output "…" } }`), remove or redirect that rule.
+Under Wayland the drawing app must be a Wayland client: Qt apps such as Krita
+sometimes start under XWayland, which does not carry tablet pressure or tilt
+and makes the pen act like a mouse. Start them with
+`QT_QPA_PLATFORM=wayland`, e.g. `QT_QPA_PLATFORM=wayland krita`, and use
+Krita's Tablet Tester to check for `Stylus press`/`move`/`release`, pressure
+and tilt.
+
+On X11 the same device is delivered through XInput2 and should appear in
+`xinput list`; `od-sender doctor` checks `/dev/uinput`. The X11 mapping has
+unit tests but still needs a real Xorg session report.
+
 `od-sender dev pen [--stroke]` creates the device (and sends a pressure/tilt
 test stroke for Krita, Xournal++ or `evtest`). KDE Plasma and GNOME backends
 do not map pencil events yet.
+
+**Pencil buttons and pinch-to-zoom are not supported yet.** The app has no
+`UIPencilInteraction`, so the Pencil 2 double-tap and Pencil Pro squeeze
+never reach the host (the first Pencil has neither), and barrel roll is
+always sent as `rotation: 0`. Pinch is not in the app or the protocol:
+two fingers are a scroll pan and `touch` is single-point. Both need an iPad
+app and protocol change; Linux is not the blocker.
 
 ## Other compositors: stream an existing output
 
