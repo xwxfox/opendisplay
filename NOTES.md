@@ -4,6 +4,64 @@ Branch: `feat/linux-pencil`
 Upstream: https://github.com/peetzweg/opendisplay
 Local niri test build: `/home/jay/projects/niri-virtual` (PR #3800, see below)
 
+## Status (2026-12-10)
+
+Implemented on this branch:
+
+- `linux/crates/od-sender/src/pen.rs`: uinput virtual pen `OpenDisplay Pen`
+  (`ABS_X/Y`, `ABS_PRESSURE`, `ABS_TILT_X/Y`, `ABS_DISTANCE`, `BTN_TOOL_PEN`,
+  `BTN_TOUCH`, `BTN_STYLUS[2]`, `INPUT_PROP_DIRECT`), the Mac tilt vector,
+  hover/down/move/up/proximity state machine, and the layout-to-device map.
+  Wired into the Wayland injector (`wayland/input.rs`, `wayland/display.rs`)
+  and the X11 injector (`backend/x11/input.rs`); `InputSink::proximity` and
+  the session's `SenderAction::Proximity` route are added.
+- `linux/crates/od-sender/src/backend/niri/`: virtual outputs over the niri
+  IPC (`CreateVirtualOutput`, `RemoveVirtualOutput`, `Output` scale/position/
+  custom mode), stale-output cleanup, drift probe, detection, `doctor`,
+  `--backend niri`, and `dev pen`.
+- `70-opendisplay-uinput.rules` in the Arch package, tarball installer and
+  release tarball; a `pen` line in `od-sender doctor`.
+- Docs: `linux/README.md` and `content/docs/linux/{desktops,install,index,troubleshooting}.md`.
+
+Verified:
+
+- `cargo test -p od-sender`: 235 tests pass, including the real uinput device
+  test on this host (`/dev/uinput` is writable). udev classifies the device
+  `ID_INPUT_TABLET=1`, `ID_INPUT_WIDTH_MM=300`, `ID_INPUT_HEIGHT_MM=225` for
+  a 4:3 output; `device/properties` has the `INPUT_PROP_DIRECT` bit.
+- niri IPC wire shapes against the patched headless build (create at
+  2732x2048 @120, scale, position, custom mode, remove, "already exists",
+  "not found"); requests/replies are locked by unit tests.
+- `linux/testbench/niri-smoke.sh` passes end to end against the patched niri:
+
+  ```sh
+  NIRI_BIN=/home/jay/projects/niri-virtual/target/release/niri \
+  OD_RECEIVER=target/release/od-receiver \
+    testbench/niri-smoke.sh target/release/od-sender /tmp/opencode/niri-smoke-logs
+  ```
+
+  It logs `virtual display od-92aa1d = 2732x2048 @120 scale 2 at 1920,0`,
+  captures/encodes 30/30 frames, the receiver sees `streamConfig h264
+  2732x2048`, the cursor side channel goes live, the output is gone after the
+  sender exits, `kill -9` leaves it and `clean` removes it, and the pen
+  device appears and is removed. A `dev smoke --resize 2048x2732` also
+  reconfigures in place to portrait.
+- The headless niri runs without a logind seat, so it cannot open the uinput
+  event node; the pen is therefore checked at the kernel/udev level and via
+  `dev pen`, not delivered to a drawing app. The running user session's niri
+  did open the device (observed fd for the uinput node). One real iPad stroke
+  test in Krita/Xournal++ on the user's session is still outstanding.
+
+Known limits:
+
+- The pen map is computed when the display opens. A user who moves the
+  virtual output mid-session keeps the old map until the display is rebuilt;
+  the pen follows a compositor-wide tablet `map-to-output` rule instead of the
+  automatic layout mapping.
+- KDE and GNOME input sinks do not map pencil events (their input APIs carry
+  no pressure).
+- Pinch-to-zoom remains out of scope: the `Touch` protocol is single-point.
+
 ## Goal
 
 1. Make the OpenDisplay Linux sender consume the Apple Pencil events the iPad already sends:
