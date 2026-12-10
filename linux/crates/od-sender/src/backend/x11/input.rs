@@ -5,15 +5,16 @@
 use std::sync::mpsc;
 
 use anyhow::{Context, Result};
-use opendisplay_proto::control::{Scroll, Touch, TouchPhase};
+use opendisplay_proto::control::{Pencil, Proximity, Scroll, Touch, TouchPhase};
 use tracing::{debug, warn};
 use x11rb::connection::Connection;
 use x11rb::protocol::xproto::{BUTTON_PRESS_EVENT, BUTTON_RELEASE_EVENT, MOTION_NOTIFY_EVENT};
 use x11rb::protocol::xtest::ConnectionExt as _;
 
 use super::capture::{Origin, Rect};
-use crate::backend::InputSink;
+use crate::backend::{InputSink, LayoutRect};
 use crate::bounded::{BoundedThread, DROP_JOIN};
+use crate::pen;
 
 /// Wheel clicks for a two-finger scroll across the display's full height.
 /// X11 has no smooth scrolling through XTest, only buttons 4 to 7.
@@ -113,6 +114,8 @@ impl Mapper {
 enum Cmd {
     Touch(Touch),
     Scroll(Scroll),
+    Pencil(Pencil),
+    Proximity(Proximity),
 }
 
 pub struct XTestInput {
@@ -130,6 +133,42 @@ impl XTestInput {
             .context("the X server has no XTEST extension")?;
         let (tx, rx) = mpsc::channel::<Cmd>();
         let thread = BoundedThread::spawn("x11-input", move || {
+            let screen_info = &conn.setup().roots[screen];
+            let (root_w, root_h) = (
+                screen_info.width_in_pixels as i32,
+                screen_info.height_in_pixels as i32,
+            );
+            // XInput2 maps an absolute tablet over the whole root window, so
+            // the pen is aimed at the virtual display's share of it.
+            let map_for = |rect: Rect| {
+                pen::Map::within(
+                    LayoutRect {
+                        x: rect.x,
+                        y: rect.y,
+                        width: rect.w as i32,
+                        height: rect.h as i32,
+                    },
+                    LayoutRect {
+                        x: 0,
+                        y: 0,
+                        width: root_w,
+                        height: root_h,
+                    },
+                )
+            };
+            let mut pen = match pen::Pen::open(
+                map_for(mapper.rect),
+                mapper.rect.w as f64 / mapper.rect.h.max(1) as f64,
+            ) {
+                Ok(p) => Some(p),
+                Err(e) => {
+                    warn!(
+                        "pen injection unavailable ({e}); touch and scroll still work. \
+                         Make /dev/uinput writable: install the udev rule from the README, or join the input group"
+                    );
+                    None
+                }
+            };
             let send = |c: Call| {
                 let r = match c {
                     Call::Motion(x, y) => conn.xtest_fake_input(
@@ -162,11 +201,28 @@ impl XTestInput {
             while let Ok(first) = rx.recv() {
                 mapper.move_to(origin.get());
                 let mut calls = Vec::new();
+                let mut pen_broken = false;
                 for cmd in std::iter::once(first).chain(rx.try_iter()) {
-                    calls.extend(match cmd {
-                        Cmd::Touch(t) => mapper.touch(&t),
-                        Cmd::Scroll(s) => mapper.scroll(&s),
-                    });
+                    match cmd {
+                        Cmd::Touch(t) => calls.extend(mapper.touch(&t)),
+                        Cmd::Scroll(s) => calls.extend(mapper.scroll(&s)),
+                        Cmd::Pencil(p) => {
+                            if let Some(pn) = pen.as_mut() {
+                                pn.set_map(map_for(mapper.rect));
+                                pen_broken |= pn.pencil(&p).is_err();
+                            }
+                        }
+                        Cmd::Proximity(p) => {
+                            if let Some(pn) = pen.as_mut() {
+                                pn.set_map(map_for(mapper.rect));
+                                pen_broken |= pn.proximity(&p).is_err();
+                            }
+                        }
+                    }
+                }
+                if pen_broken {
+                    warn!("pen: write failed; dropping the virtual pen");
+                    pen = None;
                 }
                 // Only the last of consecutive moves matters.
                 let mut i = 0;
@@ -212,6 +268,14 @@ impl InputSink for XTestInput {
 
     fn scroll(&mut self, s: &Scroll) {
         self.send(Cmd::Scroll(s.clone()));
+    }
+
+    fn pencil(&mut self, p: &Pencil) {
+        self.send(Cmd::Pencil(p.clone()));
+    }
+
+    fn proximity(&mut self, p: &Proximity) {
+        self.send(Cmd::Proximity(p.clone()));
     }
 }
 

@@ -1288,7 +1288,11 @@ async fn session<S: AsyncRead + AsyncWrite + Unpin>(
                             i.pencil(&p);
                         }
                     }
-                    SenderAction::Proximity(_) => {}
+                    SenderAction::Proximity(p) => {
+                        if let Some(i) = active.as_mut().and_then(|a| a.input.as_mut()) {
+                            i.proximity(&p);
+                        }
+                    }
                     SenderAction::Stats(v) => info!("PHONE-STATS {v}"),
                     SenderAction::ReceiverSleeping => info!("receiver sleeping"),
                     SenderAction::ReceiverClosing => return Ok(SessionEnd::ReceiverClosed),
