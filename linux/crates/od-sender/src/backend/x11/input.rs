@@ -134,28 +134,11 @@ impl XTestInput {
         let (tx, rx) = mpsc::channel::<Cmd>();
         let thread = BoundedThread::spawn("x11-input", move || {
             let screen_info = &conn.setup().roots[screen];
-            let (root_w, root_h) = (
+            let screen_size = (
                 screen_info.width_in_pixels as i32,
                 screen_info.height_in_pixels as i32,
             );
-            // XInput2 maps an absolute tablet over the whole root window, so
-            // the pen is aimed at the virtual display's share of it.
-            let map_for = |rect: Rect| {
-                pen::Map::within(
-                    LayoutRect {
-                        x: rect.x,
-                        y: rect.y,
-                        width: rect.w as i32,
-                        height: rect.h as i32,
-                    },
-                    LayoutRect {
-                        x: 0,
-                        y: 0,
-                        width: root_w,
-                        height: root_h,
-                    },
-                )
-            };
+            let map_for = |rect: Rect| pen_map(rect, screen_size);
             let mut pen = match pen::Pen::open(
                 map_for(mapper.rect),
                 mapper.rect.w as f64 / mapper.rect.h.max(1) as f64,
@@ -279,6 +262,25 @@ impl InputSink for XTestInput {
     }
 }
 
+/// The pen's device rectangle: `rect` inside the root window, which is what
+/// XInput2 maps an absolute tablet over.
+fn pen_map(rect: Rect, screen: (i32, i32)) -> pen::Map {
+    pen::Map::within(
+        LayoutRect {
+            x: rect.x,
+            y: rect.y,
+            width: rect.w as i32,
+            height: rect.h as i32,
+        },
+        LayoutRect {
+            x: 0,
+            y: 0,
+            width: screen.0,
+            height: screen.1,
+        },
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -354,5 +356,38 @@ mod tests {
             m.scroll(&Scroll { dx: 0.0, dy: 9.0 }),
             [Call::Button(4, true), Call::Button(4, false)]
         );
+    }
+
+    #[test]
+    fn the_pen_maps_the_display_inside_the_root_screen() {
+        // A 1920x1080 display at x=3440 on a 5360x1440 X screen (the two
+        // monitors side by side). XInput2 maps the tablet over the root, so
+        // the display gets its right-hand share of the device range.
+        let map = pen_map(
+            Rect {
+                x: 3440,
+                y: 0,
+                w: 1920,
+                h: 1080,
+            },
+            (5360, 1440),
+        );
+        assert_eq!(map.point(0.0, 0.0), (42_060, 0));
+        assert_eq!(map.point(1.0, 1.0), (65_535, 49_151));
+        let middle = map.point(0.5, 0.5);
+        assert!(middle.0 > 50_000 && middle.0 < 60_000, "{middle:?}");
+        assert!(middle.1 > 20_000 && middle.1 < 30_000, "{middle:?}");
+        // A single-monitor screen is the whole device range.
+        let single = pen_map(
+            Rect {
+                x: 0,
+                y: 0,
+                w: 1920,
+                h: 1080,
+            },
+            (1920, 1080),
+        );
+        assert_eq!(single.point(0.0, 0.0), (0, 0));
+        assert_eq!(single.point(1.0, 1.0), (65_535, 65_535));
     }
 }
