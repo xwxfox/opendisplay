@@ -1,7 +1,7 @@
 //! Protocol versioning (§10).
 
 /// The protocol version this crate implements.
-pub const PV: u32 = 3;
+pub const PV: u32 = 6;
 /// The oldest peer version this implementation still talks to (`welcome.min`).
 pub const MIN_PEER_PV: u32 = 1;
 /// A peer that advertises no `pv` anywhere is protocol 1 (§10).

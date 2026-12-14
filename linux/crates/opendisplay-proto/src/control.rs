@@ -331,6 +331,9 @@ pub struct Touch {
     pub phase: TouchPhase,
     pub x: f64,
     pub y: f64,
+    /// "left", "right" or "middle"; absent means left.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub button: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub t: Option<f64>,
 }
@@ -340,6 +343,15 @@ pub struct Touch {
 pub struct Scroll {
     pub dx: f64,
     pub dy: f64,
+    /// Two-finger pan lifecycle; absent on older receivers and standalone
+    /// wheel messages.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub phase: Option<String>,
+    /// Normalized gesture center for a sender with a real touchscreen.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub x: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub y: Option<f64>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -372,6 +384,82 @@ pub struct Proximity {
     pub entering: bool,
     pub x: f64,
     pub y: f64,
+}
+
+/// `pencilButton` (§6.1): Pencil double-tap and squeeze as two stylus
+/// buttons. The sender maps "tap" and "squeeze" however it likes.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PencilButton {
+    pub button: String,
+    pub down: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub x: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub y: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rotation: Option<f64>,
+}
+
+/// `gesture` (§6.1): a recognized multi-touch zoom, rotate or smart zoom.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct GestureEvent {
+    pub gesture: String,
+    pub phase: String,
+    pub value: f64,
+    pub x: f64,
+    pub y: f64,
+}
+
+/// `key` (§6.1): a physical HID Keyboard/Keypad usage.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct HardwareKey {
+    pub code: u16,
+    pub down: bool,
+    #[serde(rename = "mod", default)]
+    pub modifiers: u32,
+}
+
+/// `pointer` (§6.1): an absolute pointer or button event.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct HardwarePointer {
+    pub phase: String,
+    pub x: f64,
+    pub y: f64,
+    pub button: u8,
+    pub clicks: u8,
+    #[serde(rename = "mod", default)]
+    pub modifiers: u32,
+}
+
+/// `pointerRelative` (§6.1): relative desktop-point motion and buttons.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct RelativePointer {
+    pub phase: String,
+    pub dx: f64,
+    pub dy: f64,
+    pub button: u8,
+    pub clicks: u8,
+    #[serde(rename = "mod", default)]
+    pub modifiers: u32,
+}
+
+/// `trackpadScroll` (§6.1): desktop-point continuous scroll with phases.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PreciseScroll {
+    pub dx: f64,
+    pub dy: f64,
+    #[serde(rename = "mod", default)]
+    pub modifiers: u32,
+    pub phase: String,
+}
+
+/// `pointerScroll` (§6.1): legacy video-pixel hardware scroll.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct HardwareScroll {
+    pub dx: f64,
+    pub dy: f64,
+    #[serde(rename = "mod", default)]
+    pub modifiers: u32,
 }
 
 /// `cursor` (§6.2, §6.3): `v` 1 visible / 0 hidden; `s` is the side-channel
@@ -458,6 +546,22 @@ pub enum ControlMessage {
     Scroll(Scroll),
     #[serde(rename = "pencil")]
     Pencil(Pencil),
+    #[serde(rename = "pencilButton")]
+    PencilButton(PencilButton),
+    #[serde(rename = "gesture")]
+    Gesture(GestureEvent),
+    #[serde(rename = "key")]
+    Key(HardwareKey),
+    #[serde(rename = "pointer")]
+    Pointer(HardwarePointer),
+    #[serde(rename = "pointerRelative")]
+    RelativePointer(RelativePointer),
+    #[serde(rename = "trackpadScroll")]
+    PreciseScroll(PreciseScroll),
+    #[serde(rename = "pointerScroll")]
+    HardwareScroll(HardwareScroll),
+    #[serde(rename = "inputReset")]
+    InputReset,
     #[serde(rename = "proximity")]
     Proximity(Proximity),
     #[serde(rename = "kf")]
@@ -519,6 +623,14 @@ impl ControlMessage {
             ControlMessage::Touch(_) => "touch",
             ControlMessage::Scroll(_) => "scroll",
             ControlMessage::Pencil(_) => "pencil",
+            ControlMessage::PencilButton(_) => "pencilButton",
+            ControlMessage::Gesture(_) => "gesture",
+            ControlMessage::Key(_) => "key",
+            ControlMessage::Pointer(_) => "pointer",
+            ControlMessage::RelativePointer(_) => "pointerRelative",
+            ControlMessage::PreciseScroll(_) => "trackpadScroll",
+            ControlMessage::HardwareScroll(_) => "pointerScroll",
+            ControlMessage::InputReset => "inputReset",
             ControlMessage::Proximity(_) => "proximity",
             ControlMessage::Kf => "kf",
             ControlMessage::Stats(_) => "stats",
@@ -563,6 +675,14 @@ fn is_known_type(kind: &str) -> bool {
             | "touch"
             | "scroll"
             | "pencil"
+            | "pencilButton"
+            | "gesture"
+            | "key"
+            | "pointer"
+            | "pointerRelative"
+            | "trackpadScroll"
+            | "pointerScroll"
+            | "inputReset"
             | "proximity"
             | "kf"
             | "stats"
@@ -818,9 +938,10 @@ mod tests {
                 phase: TouchPhase::Began,
                 x: 0.1,
                 y: 0.2,
+                button: None,
                 t: None,
             }),
-            ControlMessage::Scroll(Scroll { dx: -3.0, dy: 12.5 }),
+            ControlMessage::Scroll(Scroll { dx: -3.0, dy: 12.5, phase: None, x: None, y: None }),
             ControlMessage::Pencil(Pencil {
                 phase: PencilPhase::Hover,
                 x: 0.0,

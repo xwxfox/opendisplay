@@ -21,7 +21,10 @@ use std::time::Instant;
 
 use anyhow::{Result, bail};
 use clap::ValueEnum;
-use opendisplay_proto::control::{Pencil, Proximity, Scroll, Touch};
+use opendisplay_proto::control::{
+    GestureEvent, HardwareKey, HardwarePointer, HardwareScroll, Pencil, PencilButton,
+    PreciseScroll, Proximity, RelativePointer, Scroll, Touch,
+};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
 pub enum BackendId {
@@ -433,6 +436,22 @@ pub trait InputSink: Send {
     fn scroll(&mut self, s: &Scroll);
     /// Apple Pencil pressure, tilt, hover and tip state (§6.1 pv 3).
     fn pencil(&mut self, _p: &Pencil) {}
+    /// Pencil double-tap or squeeze as a stylus button (§6.1).
+    fn pencil_button(&mut self, _p: &PencilButton) {}
+    /// A recognized multi-touch zoom, rotate or smart zoom (§6.1).
+    fn gesture(&mut self, _g: &GestureEvent) {}
+    /// Physical keyboard input from the iPad.
+    fn key(&mut self, _k: &HardwareKey) {}
+    /// An absolute pointer event (the fallback when raw mouse input is absent).
+    fn pointer(&mut self, _p: &HardwarePointer) {}
+    /// Relative mouse/trackpad motion and buttons.
+    fn relative_pointer(&mut self, _p: &RelativePointer) {}
+    /// Continuous trackpad scrolling in desktop points.
+    fn precise_scroll(&mut self, _s: &PreciseScroll) {}
+    /// Legacy video-pixel hardware scrolling.
+    fn hardware_scroll(&mut self, _s: &HardwareScroll) {}
+    /// Release everything this session owns.
+    fn reset_input(&mut self) {}
     /// The pen entered or left the tablet's range (§6.1 pv 3).
     fn proximity(&mut self, _p: &Proximity) {}
 }

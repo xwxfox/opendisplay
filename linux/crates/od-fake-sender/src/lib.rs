@@ -320,6 +320,24 @@ async fn apply(
                 "pencil {:?} {:.3},{:.3} p={:.2}",
                 p.phase, p.x, p.y, p.pressure
             ),
+            SenderAction::PencilButton(p) => {
+                debug!("pencilButton {} down={}", p.button, p.down)
+            }
+            SenderAction::Gesture(g) => {
+                debug!("gesture {} {} {}", g.gesture, g.phase, g.value)
+            }
+            SenderAction::Key(k) => debug!("key {} down={}", k.code, k.down),
+            SenderAction::Pointer(p) => debug!("pointer {} {:.3},{:.3}", p.phase, p.x, p.y),
+            SenderAction::RelativePointer(p) => {
+                debug!("relative pointer {} {:.1},{:.1}", p.phase, p.dx, p.dy)
+            }
+            SenderAction::PreciseScroll(s) => {
+                debug!("precise scroll {} {:.1},{:.1}", s.phase, s.dx, s.dy)
+            }
+            SenderAction::HardwareScroll(s) => {
+                debug!("pointer scroll {:.1},{:.1}", s.dx, s.dy)
+            }
+            SenderAction::InputReset => debug!("input reset"),
             SenderAction::Proximity(p) => {
                 debug!("proximity entering={} {:.3},{:.3}", p.entering, p.x, p.y)
             }

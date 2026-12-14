@@ -869,6 +869,7 @@ fn smoke_capture(
                 phase: TouchPhase::Moved,
                 x: 0.5 + 0.3 * t.cos(),
                 y: 0.5 + 0.3 * t.sin(),
+                button: None,
                 t: None,
             });
         }
@@ -897,7 +898,7 @@ fn smoke_capture(
         }
     }
     if move_pointer {
-        input.scroll(&Scroll { dx: 0.0, dy: 40.0 });
+        input.scroll(&Scroll { dx: 0.0, dy: 40.0, phase: None, x: None, y: None });
     }
     Ok(())
 }

@@ -7,6 +7,7 @@ mod disconnect;
 mod discover;
 mod doctor;
 mod encoder;
+mod hardware;
 mod latest;
 mod pen;
 #[cfg(feature = "pipewire")]

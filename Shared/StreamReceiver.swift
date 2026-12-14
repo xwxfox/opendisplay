@@ -1003,7 +1003,10 @@ final class StreamReceiver: ObservableObject {
         hello["panel"] = panel.json
         // Additive joint capability. The legacy rectangle below stays on the
         // wire while independently updated senders remain in the field.
-        var h264: [String: Any] = ["codec": "h264", "maxFrameRate": 60]
+        var h264: [String: Any] = [
+            "codec": "h264",
+            "maxFrameRate": min(max(displayMaxFrameRate, 60), 120),
+        ]
         if let maxEncodeWide, let maxEncodeHigh {
             h264["maxWidth"] = maxEncodeWide
             h264["maxHeight"] = maxEncodeHigh
@@ -1146,10 +1149,14 @@ final class StreamReceiver: ObservableObject {
 
     /// Two-finger scroll: dx/dy in video pixels (natural-scrolling sign).
     /// `phase` is optional for older senders; new ones use it to post a real
-    /// trackpad scroll gesture instead of standalone wheel ticks.
-    func sendScroll(dx: Double, dy: Double, phase: String? = nil) {
+    /// trackpad scroll gesture instead of standalone wheel ticks. `x`/`y`
+    /// is the gesture center in normalized video space for touch injection.
+    func sendScroll(dx: Double, dy: Double, phase: String? = nil,
+                    x: Double? = nil, y: Double? = nil) {
         var msg: [String: Any] = ["type": "scroll", "dx": dx, "dy": dy]
         if let phase { msg["phase"] = phase }
+        if let x { msg["x"] = x }
+        if let y { msg["y"] = y }
         sendControl(msg)
     }
 
