@@ -134,6 +134,7 @@ final class InputInjector {
     /// trackpad scroll instead of standalone wheel ticks.
     private var scrollRemainderX = 0.0
     private var scrollRemainderY = 0.0
+    private var scrollActive = false
 
     func handleScroll(dx: Double, dy: Double, phase: String? = nil) {
         let bounds = CGDisplayBounds(displayID)
@@ -158,13 +159,17 @@ final class InputInjector {
         if phase == "began" {
             scrollRemainderX = 0
             scrollRemainderY = 0
+            scrollActive = true
         }
         if phase == "ended" || phase == "cancelled" {
+            guard scrollActive else { return }
+            scrollActive = false
             postScroll(dx: 0, dy: 0, phase: phaseValue)
             scrollRemainderX = 0
             scrollRemainderY = 0
             return
         }
+        scrollActive = true
         scrollRemainderX += dx / scale
         scrollRemainderY += dy / scale
         let wheelX = Int32(scrollRemainderX.rounded(.towardZero))
@@ -317,6 +322,42 @@ final class InputInjector {
             return
         }
         gesture?.post(tap: .cgSessionEventTap)
+    }
+
+    /// Release everything this injector owns. Called when the receiver goes
+    /// away, because a stranded mouse button or pen is worse than a missed
+    /// final event.
+    func reset() {
+        if isDown {
+            isDown = false
+            releaseMouse(.left)
+        }
+        if rightDown {
+            rightDown = false
+            releaseMouse(.right)
+        }
+        if penDown {
+            penDown = false
+            postTabletPoint(phase: .up, x: nil, y: nil, pressure: 0,
+                            tiltX: lastPenTilt.0, tiltY: lastPenTilt.1,
+                            rotation: lastPenRotation, buttons: 0)
+        }
+        penButtons = 0
+        if inRange {
+            setProximity(entering: false, at: lastPenPoint ?? currentCursor())
+        }
+        if scrollActive {
+            handleScroll(dx: 0, dy: 0, phase: "cancelled")
+        }
+    }
+
+    private func releaseMouse(_ button: CGMouseButton) {
+        let type: CGEventType = button == .right ? .rightMouseUp : .leftMouseUp
+        guard let event = CGEvent(mouseEventSource: source, mouseType: type,
+                                  mouseCursorPosition: currentCursor(),
+                                  mouseButton: button) else { return }
+        event.setIntegerValueField(.mouseEventClickState, value: 0)
+        event.post(tap: .cghidEventTap)
     }
 
     private func setProximity(entering: Bool, at p: CGPoint) {
