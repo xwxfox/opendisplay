@@ -41,6 +41,8 @@ enum WireMessage {
     static let preciseScroll = "trackpadScroll"
     static let relativePointer = "pointerRelative"
     static let hardwareReset = "inputReset"
+    static let pencilButton = "pencilButton"
+    static let gesture = "gesture"
     static let welcome = "welcome"                  // Mac -> phone: Mac's pv + min supported
     static let updateRequired = "updateRequired"    // Mac -> phone: peer is below the Mac's floor
     static let sleeping = "sleeping"                // phone -> Mac: device locked, reconnect on wake

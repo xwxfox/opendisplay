@@ -2685,7 +2685,8 @@ final class MacSender: NSObject, SCStreamOutput, SCStreamDelegate {
             if let phase = obj["phase"] as? String,
                let x = obj["x"] as? Double,
                let y = obj["y"] as? Double {
-                inputInjector?.handleTouch(phase: phase, x: x, y: y)
+                inputInjector?.handleTouch(phase: phase, x: x, y: y,
+                                           button: obj["button"] as? String ?? "left")
                 if let t = obj["t"] as? Double {
                     let delta = Date().timeIntervalSince1970 * 1000 - t
                     if delta > -50, delta < 1000 {
@@ -2696,7 +2697,8 @@ final class MacSender: NSObject, SCStreamOutput, SCStreamDelegate {
             }
         case "scroll":
             if let dx = obj["dx"] as? Double, let dy = obj["dy"] as? Double {
-                inputInjector?.handleScroll(dx: dx, dy: dy)
+                inputInjector?.handleScroll(dx: dx, dy: dy,
+                                            phase: obj["phase"] as? String)
             }
         case "pencil":
             if let phase = obj["phase"] as? String,
@@ -2715,6 +2717,25 @@ final class MacSender: NSObject, SCStreamOutput, SCStreamDelegate {
                         if inputLatencies.count > 240 { inputLatencies.removeFirst(120) }
                     }
                 }
+            }
+        case WireMessage.pencilButton:
+            if (lastHello?.protocolVersion ?? 1) >= WireProtocol.hardwareInputWireVersion,
+               let button = obj["button"] as? String,
+               let down = obj["down"] as? Bool {
+                inputInjector?.handlePencilButton(
+                    button: button, down: down,
+                    x: obj["x"] as? Double, y: obj["y"] as? Double,
+                    rotation: obj["rotation"] as? Double)
+            }
+        case WireMessage.gesture:
+            if (lastHello?.protocolVersion ?? 1) >= WireProtocol.hardwareInputWireVersion,
+               let kind = obj["gesture"] as? String,
+               let phase = obj["phase"] as? String,
+               let value = obj["value"] as? Double,
+               let x = obj["x"] as? Double,
+               let y = obj["y"] as? Double {
+                inputInjector?.handleGesture(kind: kind, phase: phase,
+                                             value: value, x: x, y: y)
             }
         case "proximity":
             if let entering = obj["entering"] as? Bool,

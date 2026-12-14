@@ -26,7 +26,14 @@ final class InputInjector {
 
     private let displayID: CGDirectDisplayID
     private var isDown = false
+    private var rightDown = false
     private var penDown = false
+    /// Tablet button bits from Pencil double-tap and squeeze. The tip is bit 0.
+    private var penButtons: Int64 = 0
+    private var lastPenPoint: CGPoint?
+    private var lastPenPressure: Double = 0
+    private var lastPenTilt: (Double, Double) = (0, 0)
+    private var lastPenRotation: Double = 0
     // A real event source (vs nil) plus non-zero clickState on down/up: menu
     // tracking treats sourceless/zero-click synthetic clicks as malformed — menus
     // open but their tracking session breaks, leaving zombie menu windows
@@ -72,12 +79,14 @@ final class InputInjector {
     }
 
     /// x/y are normalized [0,1] in video space (origin top-left).
-    func handleTouch(phase: String, x: Double, y: Double) {
+    func handleTouch(phase: String, x: Double, y: Double, button: String = "left") {
         let bounds = CGDisplayBounds(displayID)   // global CG coords, y-down
         let point = CGPoint(
             x: bounds.origin.x + x * bounds.width,
             y: bounds.origin.y + y * bounds.height
         )
+        let right = button == "right"
+        let cgButton: CGMouseButton = right ? .right : .left
 
         let type: CGEventType
         // Click count on the release. A cancel means "a second finger joined,
@@ -90,88 +99,224 @@ final class InputInjector {
         var clickState = 1
         switch phase {
         case "began":
-            type = .leftMouseDown
-            isDown = true
+            guard right ? !rightDown : !isDown else { return }
+            type = right ? .rightMouseDown : .leftMouseDown
+            if right { rightDown = true } else { isDown = true }
         case "moved":
-            type = isDown ? .leftMouseDragged : .mouseMoved
+            let down = right ? rightDown : isDown
+            if right {
+                type = down ? .rightMouseDragged : .mouseMoved
+            } else {
+                type = down ? .leftMouseDragged : .mouseMoved
+            }
         case "ended":
-            guard isDown else { return }   // spurious up without a down
-            type = .leftMouseUp
-            isDown = false
+            guard right ? rightDown : isDown else { return }   // spurious up
+            type = right ? .rightMouseUp : .leftMouseUp
+            if right { rightDown = false } else { isDown = false }
         case "cancelled":
-            guard isDown else { return }
-            type = .leftMouseUp
-            isDown = false
+            guard right ? rightDown : isDown else { return }
+            type = right ? .rightMouseUp : .leftMouseUp
+            if right { rightDown = false } else { isDown = false }
             clickState = 0
         default:
             return
         }
 
         guard let event = CGEvent(mouseEventSource: source, mouseType: type,
-                                  mouseCursorPosition: point, mouseButton: .left) else { return }
+                                  mouseCursorPosition: point, mouseButton: cgButton) else { return }
         event.setIntegerValueField(.mouseEventClickState, value: Int64(clickState))
         event.post(tap: .cghidEventTap)
     }
 
     /// dx/dy in display pixels, natural-scrolling sign from the phone.
     /// Scroll events take points, so convert via the display's pixel scale.
-    func handleScroll(dx: Double, dy: Double) {
+    /// The optional phase turns a two-finger pan into a real continuous
+    /// trackpad scroll instead of standalone wheel ticks.
+    private var scrollRemainderX = 0.0
+    private var scrollRemainderY = 0.0
+
+    func handleScroll(dx: Double, dy: Double, phase: String? = nil) {
         let bounds = CGDisplayBounds(displayID)
         let scale = bounds.width > 0 ? Double(CGDisplayPixelsWide(displayID)) / bounds.width : 2
+        guard phase != nil else {
+            guard let event = CGEvent(scrollWheelEvent2Source: source, units: .pixel,
+                                      wheelCount: 2,
+                                      wheel1: Int32((dy / scale).rounded()),
+                                      wheel2: Int32((dx / scale).rounded()),
+                                      wheel3: 0) else { return }
+            event.post(tap: .cghidEventTap)
+            return
+        }
+        let phaseValue: Int64
+        switch phase {
+        case "began": phaseValue = 1
+        case "changed": phaseValue = 2
+        case "ended": phaseValue = 4
+        case "cancelled": phaseValue = 8
+        default: return
+        }
+        if phase == "began" {
+            scrollRemainderX = 0
+            scrollRemainderY = 0
+        }
+        if phase == "ended" || phase == "cancelled" {
+            postScroll(dx: 0, dy: 0, phase: phaseValue)
+            scrollRemainderX = 0
+            scrollRemainderY = 0
+            return
+        }
+        scrollRemainderX += dx / scale
+        scrollRemainderY += dy / scale
+        let wheelX = Int32(scrollRemainderX.rounded(.towardZero))
+        let wheelY = Int32(scrollRemainderY.rounded(.towardZero))
+        scrollRemainderX -= Double(wheelX)
+        scrollRemainderY -= Double(wheelY)
+        guard wheelX != 0 || wheelY != 0 else { return }
+        postScroll(dx: wheelX, dy: wheelY, phase: phaseValue)
+    }
+
+    private func postScroll(dx: Int32, dy: Int32, phase: Int64) {
         guard let event = CGEvent(scrollWheelEvent2Source: source, units: .pixel,
-                                  wheelCount: 2,
-                                  wheel1: Int32((dy / scale).rounded()),
-                                  wheel2: Int32((dx / scale).rounded()),
-                                  wheel3: 0) else { return }
+                                  wheelCount: 2, wheel1: dy, wheel2: dx, wheel3: 0) else { return }
+        if let field = CGEventField(rawValue: 88) {
+            event.setIntegerValueField(field, value: 1)   // continuous
+        }
+        if let field = CGEventField(rawValue: 99) {
+            event.setIntegerValueField(field, value: phase)
+        }
+        if let field = CGEventField(rawValue: 100) {
+            event.setIntegerValueField(field, value: 1)   // one scroll gesture
+        }
         event.post(tap: .cghidEventTap)
     }
 
     func handleProximity(entering: Bool, x: Double, y: Double) {
+        if !entering {
+            penDown = false
+            penButtons = 0
+        }
         setProximity(entering: entering, at: screenPoint(nx: x, ny: y))
     }
 
     func handlePencil(phase: String, x: Double, y: Double,
                       pressure: Double, azimuth: Double, altitude: Double,
                       rotation: Double) {
-        // TODO: Wire Apple Pencil Pro barrel roll (UIKit rollAngle) once hardware
-        // is available for testing. rotation on the wire is always 0 for now.
-        _ = rotation
         let p = screenPoint(nx: x, ny: y)
         if phase == "down", !inRange {
             setProximity(entering: true, at: p)
         }
         let (tiltX, tiltY) = deriveTilt(azimuth: azimuth, altitude: altitude)
+        lastPenPoint = p
+        lastPenPressure = pressure
+        lastPenTilt = (tiltX, tiltY)
+        lastPenRotation = rotation
 
         switch phase {
         case "down":
             postTabletPoint(phase: .down, x: x, y: y, pressure: pressure,
-                            tiltX: tiltX, tiltY: tiltY, rotation: 0)
+                            tiltX: tiltX, tiltY: tiltY, rotation: rotation,
+                            buttons: penButtons)
             penDown = true
         case "move":
             if penDown {
                 postTabletPoint(phase: .drag, x: x, y: y, pressure: pressure,
-                                tiltX: tiltX, tiltY: tiltY, rotation: 0)
+                                tiltX: tiltX, tiltY: tiltY, rotation: rotation,
+                                buttons: penButtons)
             } else {
                 postTabletPoint(phase: .hover, x: x, y: y, pressure: 0,
-                                tiltX: tiltX, tiltY: tiltY, rotation: 0)
+                                tiltX: tiltX, tiltY: tiltY, rotation: rotation,
+                                buttons: penButtons)
             }
         case "up":
             if penDown {
                 postTabletPoint(phase: .up, x: x, y: y, pressure: 0,
-                                tiltX: tiltX, tiltY: tiltY, rotation: 0)
+                                tiltX: tiltX, tiltY: tiltY, rotation: rotation,
+                                buttons: penButtons)
                 penDown = false
             }
         case "hover":
             if penDown {
                 postTabletPoint(phase: .up, x: x, y: y, pressure: 0,
-                                tiltX: tiltX, tiltY: tiltY, rotation: 0)
+                                tiltX: tiltX, tiltY: tiltY, rotation: rotation,
+                                buttons: penButtons)
                 penDown = false
             }
             postTabletPoint(phase: .hover, x: x, y: y, pressure: 0,
-                            tiltX: tiltX, tiltY: tiltY, rotation: 0)
+                            tiltX: tiltX, tiltY: tiltY, rotation: rotation,
+                            buttons: penButtons)
         default:
             return
         }
+    }
+
+    /// A Pencil side gesture as a tablet button. "tap" is the first stylus
+    /// button, "squeeze" the second; apps map them like Wacom barrel buttons.
+    func handlePencilButton(button: String, down: Bool,
+                            x: Double?, y: Double?, rotation: Double?) {
+        let bit: Int64
+        switch button {
+        case "tap": bit = 1 << 1
+        case "squeeze": bit = 1 << 2
+        default: return
+        }
+        if down {
+            penButtons |= bit
+        } else {
+            penButtons &= ~bit
+        }
+        let p: CGPoint
+        if let x, let y {
+            p = screenPoint(nx: x, ny: y)
+            lastPenPoint = p
+        } else {
+            p = lastPenPoint ?? currentCursor()
+        }
+        if !inRange { setProximity(entering: true, at: p) }
+        if let rotation { lastPenRotation = rotation }
+        let phase: PointPhase = penDown ? .drag : .hover
+        postTabletPoint(phase: phase,
+                        x: x, y: y,
+                        pressure: penDown ? lastPenPressure : 0,
+                        tiltX: lastPenTilt.0, tiltY: lastPenTilt.1,
+                        rotation: lastPenRotation,
+                        buttons: penButtons)
+    }
+
+    /// A recognized pinch, rotation or two-finger double-tap. macOS has no
+    /// public CGEvent for these; the field numbers are the ones its own
+    /// trackpad events use (see PortalInjector and PROTOCOL.md 6.8).
+    func handleGesture(kind: String, phase: String, value: Double,
+                       x: Double, y: Double) {
+        let phaseValue: Double
+        switch phase {
+        case "began": phaseValue = 1
+        case "changed": phaseValue = 2
+        case "ended": phaseValue = 4
+        case "cancelled": phaseValue = 8
+        default: return
+        }
+        let p = screenPoint(nx: x, ny: y)
+        func event(_ fields: [(UInt32, Double)]) -> CGEvent? {
+            guard let event = CGEvent(source: source) else { return nil }
+            event.location = p
+            for (number, value) in [(55, 29.0)] + fields {
+                guard let field = CGEventField(rawValue: number) else { return nil }
+                event.setDoubleValueField(field, value: value)
+            }
+            return event
+        }
+        let gesture: CGEvent?
+        switch kind {
+        case "zoom":
+            gesture = event([(110, 8), (132, phaseValue), (113, value)])
+        case "rotate":
+            gesture = event([(110, 5), (132, phaseValue), (114, value)])
+        case "smartZoom":
+            gesture = event([(110, 22), (133, 2)])
+        default:
+            return
+        }
+        gesture?.post(tap: .cgSessionEventTap)
     }
 
     private func setProximity(entering: Bool, at p: CGPoint) {
@@ -201,7 +346,7 @@ final class InputInjector {
 
     private func postTabletPoint(phase: PointPhase, x: Double?, y: Double?,
                                  pressure: Double, tiltX: Double, tiltY: Double,
-                                 rotation: Double) {
+                                 rotation: Double, buttons: Int64 = 0) {
         let p: CGPoint
         if let nx = x, let ny = y { p = screenPoint(nx: nx, ny: ny) }
         else { p = currentCursor() }
@@ -225,6 +370,11 @@ final class InputInjector {
         ev.setDoubleValueField(.tabletEventTiltX, value: tiltX)
         ev.setDoubleValueField(.tabletEventTiltY, value: tiltY)
         ev.setDoubleValueField(.tabletEventRotation, value: rotation)
+        // Bit 0 is the tip. Double-tap and squeeze arrive as the two side
+        // buttons so a drawing app can bind them without knowing the Pencil.
+        var pointButtons = buttons
+        if phase == .down || phase == .drag { pointButtons |= 1 }
+        ev.setIntegerValueField(.tabletEventPointButtons, value: pointButtons)
         switch phase {
         case .down:
             ev.setIntegerValueField(.mouseEventClickState, value: Int64(beginPenClickSession(at: p)))

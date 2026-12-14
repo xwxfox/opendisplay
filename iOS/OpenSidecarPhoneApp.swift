@@ -932,10 +932,14 @@ struct VideoLayerView: UIViewRepresentable {
         }
 
         view.inputEngine.normalize = { [weak view] point in view?.normalized(point) }
-        view.inputEngine.onPencil = { [weak receiver] phase, x, y, pressure, azimuth, altitude in
+        view.inputEngine.onPencil = { [weak receiver] phase, x, y, pressure, azimuth, altitude, rotation in
             receiver?.sendPencil(phase: phase, x: x, y: y,
                                  pressure: pressure, azimuth: azimuth,
-                                 altitude: altitude)
+                                 altitude: altitude, rotation: rotation)
+        }
+        view.inputEngine.onPencilButton = { [weak receiver] button, down, x, y, rotation in
+            receiver?.sendPencilButton(button: button, down: down,
+                                       x: x, y: y, rotation: rotation)
         }
         view.inputEngine.onProximity = { [weak receiver] entering, x, y in
             receiver?.sendProximity(entering: entering, x: x, y: y)
@@ -946,7 +950,25 @@ struct VideoLayerView: UIViewRepresentable {
         pan.allowedTouchTypes = [NSNumber(value: UITouch.TouchType.direct.rawValue)]
         pan.minimumNumberOfTouches = 2
         pan.maximumNumberOfTouches = 2
+        pan.delegate = view
         view.addGestureRecognizer(pan)
+
+        let pinch = UIPinchGestureRecognizer(target: view, action: #selector(VideoView.didPinch(_:)))
+        pinch.allowedTouchTypes = [NSNumber(value: UITouch.TouchType.direct.rawValue)]
+        pinch.delegate = view
+        view.addGestureRecognizer(pinch)
+
+        let rotate = UIRotationGestureRecognizer(target: view, action: #selector(VideoView.didRotate(_:)))
+        rotate.allowedTouchTypes = [NSNumber(value: UITouch.TouchType.direct.rawValue)]
+        rotate.delegate = view
+        view.addGestureRecognizer(rotate)
+
+        let twoFingerTap = UITapGestureRecognizer(
+            target: view, action: #selector(VideoView.didTwoFingerTap(_:)))
+        twoFingerTap.numberOfTouchesRequired = 2
+        twoFingerTap.allowedTouchTypes = [NSNumber(value: UITouch.TouchType.direct.rawValue)]
+        twoFingerTap.delegate = view
+        view.addGestureRecognizer(twoFingerTap)
 
         // Local cursor echo: position updates ride the ~2ms control path
         // instead of the ~30ms video path, so the pointer feels native.
@@ -977,7 +999,7 @@ struct VideoLayerView: UIViewRepresentable {
         uiView.releaseHardwareInput()
     }
 
-    final class VideoView: HardwareInputCaptureView {
+    final class VideoView: HardwareInputCaptureView, UIGestureRecognizerDelegate {
         weak var receiver: StreamReceiver?
         var metalRenderer: MetalVideoRenderer?
         /// AVSampleBufferDisplayLayer path, iPhone only: keeps a ProMotion
@@ -1181,14 +1203,43 @@ struct VideoLayerView: UIViewRepresentable {
         }
 
         private var twoFingerActive = false
+        private var pinchActive = false
+        private var rotateActive = false
+        private var panScrolling = false
         private var lastPan = CGPoint.zero
         private var lastNorm: (x: Double, y: Double) = (0.5, 0.5)
+
+        func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer,
+                               shouldRecognizeSimultaneouslyWith other: UIGestureRecognizer) -> Bool {
+            true
+        }
+
+        override func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
+            // Resting fingers while the Pencil is down must never start a
+            // pinch, rotation or scroll gesture.
+            !inputEngine.hasActivePen
+        }
+
+        private func gesturePhase(_ state: UIGestureRecognizer.State) -> String? {
+            switch state {
+            case .began: return "began"
+            case .changed: return "changed"
+            case .ended: return "ended"
+            case .cancelled, .failed: return "cancelled"
+            default: return nil
+            }
+        }
+
+        private func gesturePoint(_ recognizer: UIGestureRecognizer) -> (x: Double, y: Double)? {
+            normalized(recognizer.location(in: self))
+        }
 
         @objc func didTwoFingerPan(_ recognizer: UIPanGestureRecognizer) {
             guard let video = receiver?.videoSize, video != .zero else { return }
             switch recognizer.state {
             case .began:
                 twoFingerActive = true
+                panScrolling = false
                 lastPan = .zero
                 // macOS delivers scroll to whatever sits under the cursor, and
                 // the cursor no longer follows the fingers now that a press is
@@ -1203,12 +1254,92 @@ struct VideoLayerView: UIViewRepresentable {
             case .changed:
                 let t = recognizer.translation(in: self)
                 let scale = (videoRect()?.width ?? bounds.width) / video.width
-                // Deltas in video pixels, natural-scrolling direction.
-                receiver?.sendScroll(dx: (t.x - lastPan.x) / scale,
-                                     dy: (t.y - lastPan.y) / scale)
+                let dx = (t.x - lastPan.x) / scale
+                let dy = (t.y - lastPan.y) / scale
                 lastPan = t
-            default:
+                guard dx != 0 || dy != 0 else { return }
+                // Deltas in video pixels, natural-scrolling direction. The
+                // first movement carries "began" so the sender can post a
+                // real trackpad-style scroll instead of wheel ticks.
+                receiver?.sendScroll(dx: dx, dy: dy,
+                                     phase: panScrolling ? "changed" : "began")
+                panScrolling = true
+            case .ended, .cancelled, .failed:
+                if panScrolling {
+                    receiver?.sendScroll(dx: 0, dy: 0,
+                                         phase: recognizer.state == .ended ? "ended" : "cancelled")
+                }
+                panScrolling = false
                 twoFingerActive = false
+            default:
+                break
+            }
+        }
+
+        @objc func didPinch(_ recognizer: UIPinchGestureRecognizer) {
+            guard receiver?.videoSize != .zero,
+                  !inputEngine.hasActivePen,
+                  let phase = gesturePhase(recognizer.state) else { return }
+            switch recognizer.state {
+            case .began:
+                pinchActive = true
+                recognizer.scale = 1
+                if let n = gesturePoint(recognizer) {
+                    receiver?.sendGesture(kind: "zoom", phase: phase, value: 0,
+                                          x: n.x, y: n.y)
+                }
+            case .changed:
+                let delta = Double(recognizer.scale) - 1
+                recognizer.scale = 1
+                guard abs(delta) > 0.0001, let n = gesturePoint(recognizer) else { return }
+                receiver?.sendGesture(kind: "zoom", phase: phase, value: delta,
+                                      x: n.x, y: n.y)
+            case .ended, .cancelled, .failed:
+                if pinchActive, let n = gesturePoint(recognizer) {
+                    receiver?.sendGesture(kind: "zoom", phase: phase, value: 0,
+                                          x: n.x, y: n.y)
+                }
+                pinchActive = false
+            default:
+                break
+            }
+        }
+
+        @objc func didTwoFingerTap(_ recognizer: UITapGestureRecognizer) {
+            guard recognizer.state == .ended,
+                  receiver?.videoSize != .zero,
+                  !inputEngine.hasActivePen,
+                  let n = normalized(recognizer.location(in: self)) else { return }
+            receiver?.sendTouch(phase: "began", x: n.x, y: n.y, button: "right")
+            receiver?.sendTouch(phase: "ended", x: n.x, y: n.y, button: "right")
+        }
+
+        @objc func didRotate(_ recognizer: UIRotationGestureRecognizer) {
+            guard receiver?.videoSize != .zero,
+                  !inputEngine.hasActivePen,
+                  let phase = gesturePhase(recognizer.state) else { return }
+            switch recognizer.state {
+            case .began:
+                rotateActive = true
+                recognizer.rotation = 0
+                if let n = gesturePoint(recognizer) {
+                    receiver?.sendGesture(kind: "rotate", phase: phase, value: 0,
+                                          x: n.x, y: n.y)
+                }
+            case .changed:
+                let delta = Double(recognizer.rotation) * 180 / .pi
+                recognizer.rotation = 0
+                guard abs(delta) > 0.01, let n = gesturePoint(recognizer) else { return }
+                receiver?.sendGesture(kind: "rotate", phase: phase, value: delta,
+                                      x: n.x, y: n.y)
+            case .ended, .cancelled, .failed:
+                if rotateActive, let n = gesturePoint(recognizer) {
+                    receiver?.sendGesture(kind: "rotate", phase: phase, value: 0,
+                                          x: n.x, y: n.y)
+                }
+                rotateActive = false
+            default:
+                break
             }
         }
 
@@ -1254,7 +1385,8 @@ struct VideoLayerView: UIViewRepresentable {
             guard !fingers.isEmpty else { return }
             // Ignore single-finger events while a two-finger gesture runs,
             // and end the click if a second finger joins mid-press.
-            if twoFingerActive || (event?.allTouches?.filter { isFinger($0) }.count ?? 1) > 1 {
+            if twoFingerActive || pinchActive || rotateActive
+                || (event?.allTouches?.filter { isFinger($0) }.count ?? 1) > 1 {
                 if downSent {
                     receiver?.sendTouch(phase: "cancelled", x: lastNorm.x, y: lastNorm.y)
                 }
@@ -1381,12 +1513,12 @@ struct VideoLayerView: UIViewRepresentable {
 
 /// Captures Apple Pencil hover and stroke on a host view.
 /// Finger touches stay on VideoView's existing `touch` wire path.
-///
-/// TODO: Capture Apple Pencil Pro barrel roll (UIKit rollAngle, iOS 17.5+) once
-/// hardware is available for testing.
-final class InputCaptureEngine: NSObject {
+final class InputCaptureEngine: NSObject, UIPencilInteractionDelegate {
     var onPencil: ((_ phase: String, _ x: Double, _ y: Double,
-                    _ pressure: Double, _ azimuth: Double, _ altitude: Double) -> Void)?
+                    _ pressure: Double, _ azimuth: Double, _ altitude: Double,
+                    _ rotation: Double) -> Void)?
+    var onPencilButton: ((_ button: String, _ down: Bool,
+                          _ x: Double?, _ y: Double?, _ rotation: Double?) -> Void)?
     var onProximity: ((_ entering: Bool, _ x: Double, _ y: Double) -> Void)?
 
     /// True while at least one pen contact is on the glass (palm rejection).
@@ -1398,6 +1530,8 @@ final class InputCaptureEngine: NSObject {
     private weak var hostView: UIView?
     private var activePens: Set<UInt64> = []
     private var proximityActive = false
+    private var squeezeDown = false
+    private var lastHover: (x: Double, y: Double, rotation: Double)?
 
     func install(on view: UIView) {
         hostView = view
@@ -1411,6 +1545,18 @@ final class InputCaptureEngine: NSObject {
             hover.allowedTouchTypes = [UITouch.TouchType.pencil.rawValue as NSNumber]
             view.addGestureRecognizer(hover)
         }
+
+        // Double-tap and squeeze arrive here even when the iPad has no local
+        // tool palette: the sender decides what each gesture becomes.
+        let pencil: UIPencilInteraction
+        if #available(iOS 17.5, *) {
+            pencil = UIPencilInteraction(delegate: self)
+        } else {
+            pencil = UIPencilInteraction()
+            pencil.delegate = self
+        }
+        pencil.isEnabled = true
+        view.addInteraction(pencil)
     }
 
     @objc private func hoverChanged(_ gr: UIHoverGestureRecognizer) {
@@ -1424,13 +1570,78 @@ final class InputCaptureEngine: NSObject {
         case .changed:
             let azimuth = Double(gr.azimuthAngle(in: view))
             let altitude = Double(gr.altitudeAngle)
-            onPencil?("hover", n.x, n.y, 0, azimuth, altitude)
+            let rotation = roll(gr)
+            lastHover = (n.x, n.y, rotation)
+            onPencil?("hover", n.x, n.y, 0, azimuth, altitude, rotation)
         case .ended, .cancelled, .failed:
             guard activePens.isEmpty else { return }
             closeProximity(x: n.x, y: n.y)
         default:
             break
         }
+    }
+
+    // MARK: UIPencilInteractionDelegate
+
+    @available(iOS 17.5, *)
+    func pencilInteraction(_ interaction: UIPencilInteraction,
+                           didReceiveTap tap: UIPencilInteraction.Tap) {
+        sendButton("tap", down: true, pose: tap.hoverPose)
+        sendButton("tap", down: false, pose: tap.hoverPose)
+    }
+
+    /// iOS 15 through 17.4 does not have UIPencilInteractionTap.
+    func pencilInteractionDidTap(_ interaction: UIPencilInteraction) {
+        sendButton("tap", down: true)
+        sendButton("tap", down: false)
+    }
+
+    @available(iOS 17.5, *)
+    func pencilInteraction(_ interaction: UIPencilInteraction,
+                           didReceiveSqueeze squeeze: UIPencilInteraction.Squeeze) {
+        switch squeeze.phase {
+        case .began:
+            squeezeDown = true
+            sendButton("squeeze", down: true, pose: squeeze.hoverPose)
+        case .ended, .cancelled:
+            if squeezeDown {
+                squeezeDown = false
+                sendButton("squeeze", down: false, pose: squeeze.hoverPose)
+            }
+        case .changed:
+            break
+        @unknown default:
+            break
+        }
+    }
+
+    @available(iOS 17.5, *)
+    private func sendButton(_ name: String, down: Bool, pose: UIPencilHoverPose?) {
+        var x: Double?
+        var y: Double?
+        var rotation: Double?
+        if let pose, let view = hostView, let n = normalize?(pose.location) {
+            x = n.x
+            y = n.y
+            rotation = Double(pose.rollAngle)
+        } else if let hover = lastHover {
+            x = hover.x
+            y = hover.y
+            rotation = hover.rotation
+        }
+        onPencilButton?(name, down, x, y, rotation)
+    }
+
+    private func sendButton(_ name: String, down: Bool) {
+        var x: Double?
+        var y: Double?
+        var rotation: Double?
+        if let hover = lastHover {
+            x = hover.x
+            y = hover.y
+            rotation = hover.rotation
+        }
+        onPencilButton?(name, down, x, y, rotation)
     }
 
     func handle(_ touches: Set<UITouch>, event: UIEvent?, ended: Bool) {
@@ -1462,34 +1673,55 @@ final class InputCaptureEngine: NSObject {
         let pressure = min(Double(touch.force), 1.0)
         let azimuth = Double(touch.azimuthAngle(in: view))
         let altitude = Double(touch.altitudeAngle)
+        let rotation = roll(touch)
+        lastHover = (nx, ny, rotation)
 
         if !ended && !activePens.contains(id) {
             activePens.insert(id)
             openProximity(x: nx, y: ny)
             emitPencil("down", x: nx, y: ny, pressure: pressure,
-                       azimuth: azimuth, altitude: altitude)
+                       azimuth: azimuth, altitude: altitude, rotation: rotation)
             return
         }
 
         if !ended {
             for c in event?.samples(for: touch) ?? [touch] {
                 guard let cn = normalize?(c.location(in: view)) else { continue }
+                let sampleRotation = roll(c)
+                lastHover = (cn.x, cn.y, sampleRotation)
                 emitPencil("move", x: cn.x, y: cn.y,
                            pressure: min(Double(c.force), 1.0),
                            azimuth: Double(c.azimuthAngle(in: view)),
-                           altitude: Double(c.altitudeAngle))
+                           altitude: Double(c.altitudeAngle),
+                           rotation: sampleRotation)
             }
             return
         }
 
         defer { activePens.remove(id) }
         emitPencil("up", x: nx, y: ny, pressure: 0,
-                   azimuth: azimuth, altitude: altitude)
+                   azimuth: azimuth, altitude: altitude, rotation: rotation)
         closeProximity(x: nx, y: ny)
     }
 
     private func emitPencil(_ phase: String, x: Double, y: Double,
-                            pressure: Double, azimuth: Double, altitude: Double) {
-        onPencil?(phase, x, y, pressure, azimuth, altitude)
+                            pressure: Double, azimuth: Double, altitude: Double,
+                            rotation: Double) {
+        onPencil?(phase, x, y, pressure, azimuth, altitude, rotation)
+    }
+
+    private func roll(_ touch: UITouch) -> Double {
+        if #available(iOS 17.5, *) {
+            return Double(touch.rollAngle)
+        }
+        return 0
+    }
+
+    @available(iOS 16.4, *)
+    private func roll(_ gesture: UIHoverGestureRecognizer) -> Double {
+        if #available(iOS 17.5, *) {
+            return Double(gesture.rollAngle)
+        }
+        return 0
     }
 }
