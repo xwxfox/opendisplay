@@ -3,7 +3,7 @@ title: Troubleshooting the Linux sender
 nav: Troubleshooting
 description: Fix common od-sender problems (no receiver found, a black display, taps that do nothing, high CPU), read doctor output and exit codes, report a bug, and uninstall.
 order: 6
-updated: 2026-12-02
+updated: 2026-12-11
 ---
 
 ## Start with doctor
@@ -89,6 +89,19 @@ On KDE Plasma 6.7 and older, see
 [KDE Plasma](/docs/linux/desktops/#kde-plasma): the sender needs its installed
 desktop entry. Elsewhere, `od-sender doctor` shows whether a virtual-pointer
 protocol was found.
+
+## Apple Pencil has no pressure or tilt
+
+`od-sender doctor` has a `pen` line: `/dev/uinput` must be writable for the
+**OpenDisplay Pen** device, see [Apple Pencil](/docs/linux/desktops/#apple-pencil).
+Choose that device in the drawing app. On niri, a global
+`input { tablet { map-to-output "…" } }` rule also moves the pen; remove or
+redirect it.
+
+If the pen acts like a mouse in one app, that app is probably running under
+XWayland. Qt apps such as Krita can be started on native Wayland with
+`QT_QPA_PLATFORM=wayland krita`; their Tablet Tester should then show
+`Stylus press`/`move`/`release` with pressure and tilt.
 
 ## High CPU or lag
 

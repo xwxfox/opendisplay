@@ -40,8 +40,9 @@ Reports are very welcome ([#299](https://github.com/peetzweg/opendisplay/issues/
 | **Expected to work** | Arch / Omarchy on x86_64. Any distro with Hyprland 0.55+. iPad and Android ([Google Play](https://play.google.com/store/apps/details?id=com.peetzweg.opendisplay)) as receivers: Android streamed fine in a first session (Pixel 10a, 53 fps, 33 ms), but touch, scroll, rotation, lock and quit are not checked yet |
 | **Experimental** | **Sway 1.10+**, **KDE Plasma 6.8+** (6.7 and older with the desktop entry in place, see [KDE Plasma](#kde-plasma)), **GNOME 48+** (older GNOME untested). Verified on headless desktops only |
 | **Experimental on X11** | **Any desktop on Xorg** with a free video connector (expected on most Intel and AMD laptops). Tried on KDE Plasma 5.27, Intel Iris Xe, with an iPhone; see [X11](#x11) |
-| **Existing outputs only** | niri, COSMIC, river, labwc, Wayfire and similar: `od-sender run --output <name>` streams an output you created yourself, if the compositor offers the screen-capture and virtual-pointer protocols `od-sender doctor` lists |
-| **Not supported yet** | Hyprland older than 0.55, Flatpak, SteamOS Gaming Mode, USB cable to Android, HEVC, Apple Pencil pressure (mapped to a plain pointer), audio, mirror mode |
+| **Experimental, patched niri** | **niri with virtual outputs** ([niri PR #3800](https://github.com/niri-wm/niri/pull/3800), not merged): the sender creates and removes the virtual display itself at the iPad's native resolution. Verified headless; see [niri](#niri-virtual-outputs) |
+| **Existing outputs only** | COSMIC, river, labwc, Wayfire and similar: `od-sender run --output <name>` streams an output you created yourself, if the compositor offers the screen-capture and virtual-pointer protocols `od-sender doctor` lists |
+| **Not supported yet** | Hyprland older than 0.55, Flatpak, SteamOS Gaming Mode, USB cable to Android, HEVC, audio, mirror mode, Apple Pencil double-tap/squeeze/barrel roll, pinch-to-zoom |
 
 On an unsupported desktop `od-sender` exits with a message that names what is
 missing.
@@ -75,7 +76,10 @@ sudo ./install.sh --system   # or into /usr/local for every user
 `install.sh` points the desktop entry and the unit at the installed binary,
 which KDE Plasma 6.7 and older need (see [KDE Plasma](#kde-plasma)). If
 `~/.local/bin` did not exist before, log out and in so it is on your `PATH`.
-To update, install the next release's tarball the same way.
+`sudo ./install.sh --system` also installs the udev rule for Apple Pencil
+pressure and tilt (see [Apple Pencil](#apple-pencil)); a user install prints
+the one command if `/dev/uinput` is not writable. To update, install the next
+release's tarball the same way.
 
 ### Arch / Omarchy: build the package
 
@@ -93,7 +97,8 @@ makepkg -si
 
 `makepkg` pulls in Rust and clang as build dependencies; the build and its
 tests take about 2.5 minutes on an 8-core M1 Pro, longer on smaller
-machines. To update, run `git pull && makepkg -si` in the same directory.
+machines. The package also installs the udev rule for Apple Pencil pressure
+and tilt. To update, run `git pull && makepkg -si` in the same directory.
 (An AUR package follows once AUR registration reopens.)
 
 ### From source
@@ -166,14 +171,15 @@ a second, only when Bonjour found nothing; `tailscale = false` in the config
 file turns it off. `run --wait` does not try Tailscale: give it the address
 (`--to <tailscale-ip>:9000`).
 
-`od-sender` detects your desktop (Hyprland, Sway, KDE Plasma, GNOME or an X11
-session) and
-creates the virtual display there, by default to the right of your current
-monitors; `--backend` overrides the choice. Once it is up, `run` prints one
-line such as `Extending onto iPhone: 852x393 logical at 3x (od-3f9a1c, right
-of your other displays). Ctrl+C to stop.` On Omarchy, move a window there
-with Super+Shift+Right (or drag it); `--workspace 8` shows workspace 8 on the
-receiver instead.
+`od-sender` detects your desktop (Hyprland, niri with virtual outputs, Sway,
+KDE Plasma, GNOME or an X11 session) and creates the virtual display there,
+by default to the right of your current monitors; `--backend` overrides the
+choice. Once it is up, `run` prints one line such as `Extending onto iPhone:
+852x393 logical at 3x (od-3f9a1c, right of your other displays). Ctrl+C to
+stop.` On Omarchy, move a window there with Super+Shift+Right (or drag it);
+`--workspace 8` shows workspace 8 on the receiver instead. On niri, move a
+window to the `od-` output with your normal `move-column-to-monitor` binding,
+or use `niri msg action move-window-to-monitor`.
 
 If the Wi-Fi drops, the sender reconnects, waiting a little longer after each
 failed attempt (up to 10 seconds). If the virtual display is removed or
@@ -202,9 +208,9 @@ Useful `run` options:
 | `--max-fps` | 60 | Frame-rate cap; above 60 only when the receiver's decoder advertises it, and never above its panel rate |
 | `--encoder` | `auto` | `auto`, `v4l2m2m`, `x264` or `openh264` |
 | `--cursor` | `auto` | `auto`, `video` (always paint the cursor into the video) or `off`; `--no-cursor` is `off`. `auto` sends the cursor separately when the receiver and desktop support it, which today means never on Hyprland |
-| `--capture` | `auto` | Screen-capture protocol on Hyprland and Sway: `auto`, `ext` or `wlr`. `auto` uses `wlr` on Hyprland before 0.57, whose `ext` capture can crash when a display disappears |
-| `--workspace` | next free one | Show this workspace (name or number) on the virtual display, keeping your focus where it is. Hyprland and Sway; ignored with a warning on KDE Plasma, GNOME and X11 |
-| `--backend` | detected | `hyprland`, `wlroots` (Sway), `kde`, `gnome`, `x11`, or `adopt` with `--output <name>` |
+| `--capture` | `auto` | Screen-capture protocol on Hyprland, Sway and niri: `auto`, `ext` or `wlr`. `auto` uses `wlr` on Hyprland before 0.57, whose `ext` capture can crash when a display disappears |
+| `--workspace` | next free one | Show this workspace (name or number) on the virtual display, keeping your focus where it is. Hyprland and Sway; ignored with a warning on niri, KDE Plasma, GNOME and X11 |
+| `--backend` | detected | `hyprland`, `niri`, `wlroots` (Sway), `kde`, `gnome`, `x11`, or `adopt` with `--output <name>` |
 
 `--instance <index|signature>` (any command) targets one of several running
 Hyprland instances, like `hyprctl -i`; `od-sender doctor` lists them.
@@ -375,6 +381,95 @@ to spare.
   so, so `od-sender` will not take it again. Each placement uses up one of
   DUMMY1..15: about 15 per Xorg start.
 
+### niri (virtual outputs)
+
+niri 26.04 cannot create an output on its own. [niri PR
+#3800](https://github.com/niri-wm/niri/pull/3800) adds
+`create-virtual-output` and `remove-virtual-output` over the niri IPC socket,
+and `od-sender` uses them:
+
+```sh
+od-sender run --to iPad --backend niri
+```
+
+The sender creates an `od-xxxxxx` output at the receiver's stream resolution
+and refresh rate (a 2420x1668 iPad Pro in landscape gets 2420x1668 @120, not a
+scaled 1920x1080), sets the scale and position like on the other desktops,
+captures it with ext-image-copy-capture and removes it on exit. `od-sender
+clean` removes one left behind by `kill -9`. Auto-detection picks niri when
+`NIRI_SOCKET` is set and its socket answers; a stock niri is refused with a
+message that names the PR, and `--output <name>` still works for an output
+you create yourself.
+
+The patched niri must be the **running session compositor**. A nested niri
+uses the winit backend, which returns `virtual outputs are not supported on
+the Winit backend`; log out and start the patched build as your session (or
+run it on a spare TTY) for the backend to create anything.
+
+The pen is mapped into the virtual output automatically. niri 26.04 has no
+per-device tablet mapping, so a global `input { tablet { map-to-output "…" }
+}` rule sends **every** pen to that output instead; remove the rule (or point
+it at the `od-` output) for the pen to land on the iPad. The backend and the
+Pencil device are tested headless with `linux/testbench/niri-smoke.sh
+<od-sender>`; see [Development](#development).
+
+### Apple Pencil
+
+On iPadOS the OpenDisplay app sends Apple Pencil strokes with pressure, tilt
+(altitude and azimuth), hover on hover-capable iPads, and palm rejection:
+fingers are ignored while the pen is down. The Linux sender injects them
+through a real uinput device named **OpenDisplay Pen**, so drawing apps see
+the tablet events they would from a Wacom. Touch and scroll keep using the
+virtual pointer protocol.
+
+`/dev/uinput` must be writable (it is `root:input 0660` by default).
+`od-sender doctor` says whether it is. The Arch package and `sudo
+./install.sh --system` install the rule; for a user install:
+
+```sh
+sudo install -Dm644 70-opendisplay-uinput.rules /etc/udev/rules.d/
+sudo udevadm control --reload
+```
+
+or add yourself to the `input` group (`sudo usermod -aG input "$USER"`, then
+log out and in). Without it the sender still streams and injects touch and
+scroll; it logs that the pen is unavailable.
+
+The pen is aimed at the virtual display automatically: the iPad's surface is
+mapped into the output's share of your desktop layout, which is how a
+compositor maps an absolute tablet unless told otherwise. If your niri config
+pins tablets globally (`input { tablet { map-to-output "…" } }`), the pen
+follows that rule; remove it, or point it at the `od-` output, for the pen to
+land on the iPad on its own.
+
+Under Wayland the drawing app must itself be a Wayland client. Qt apps such
+as Krita sometimes start under XWayland, which does not carry tablet pressure
+or tilt (the pen then acts like a mouse). `libqxcb.so` in
+`/proc/<pid>/maps` means XWayland; start the app with
+`QT_QPA_PLATFORM=wayland` instead, for example `QT_QPA_PLATFORM=wayland
+krita`. Krita's Tablet Tester (Settings → Configure Krita → Tablet Settings)
+shows `Stylus press`/`move`/`release`, pressure and tilt when it works.
+
+On X11 the same `OpenDisplay Pen` device is picked up by Xorg's libinput
+driver and delivered through XInput2; `xinput list` should list it, and
+`od-sender doctor` checks `/dev/uinput` there too. The pen map uses the X
+screen's root rectangle. This path has unit tests but no real Xorg session on
+the development machine yet, so please report how it behaves.
+
+`od-sender dev pen` creates the device and prints its `/dev/input/eventN`;
+`od-sender dev pen --stroke` also sends one hover, down, move and up with a
+pressure and tilt ramp, which you can watch in Krita, Xournal++ or `evtest`.
+KDE Plasma and GNOME backends do not map pencil events yet: their input APIs
+carry no pressure.
+
+**Pencil buttons and pinch-to-zoom are not supported yet.** The app has no
+`UIPencilInteraction`, so the Pencil 2 double-tap and Pencil Pro squeeze never
+reach the host (the original Pencil has neither), and it sends `rotation: 0`
+for Pencil Pro barrel roll. Pinch is not in the app or the protocol either:
+two fingers are a scroll pan and `touch` is single-point. Both need an iPad
+app and protocol change; Linux is not the blocker (buttons would map to
+`BTN_STYLUS`/`BTN_STYLUS2`, gestures to `zwp_pointer_gestures_v1`).
+
 ### Hyprland permissions
 
 Omarchy does not enable Hyprland's permission system by default, and then
@@ -418,6 +513,11 @@ session.
 * **Taps do nothing**: on KDE Plasma 6.7 and older, see
   [KDE Plasma](#kde-plasma); elsewhere, `od-sender doctor` shows whether a
   virtual-pointer protocol was found.
+* **Apple Pencil has no pressure or tilt**: check the `pen` line from
+  `od-sender doctor`; `/dev/uinput` must be writable (see
+  [Apple Pencil](#apple-pencil)). In the drawing app, choose the
+  **OpenDisplay Pen** device. On niri, a global `input { tablet {
+  map-to-output } }` rule also moves the pen; see [niri](#niri-virtual-outputs).
 * **High CPU or lag**: encoding runs on the CPU. Lower `--max-fps` (for
   example 30) or `--bitrate-mbps`, or use a smaller receiver.
 * **The virtual display changed size after a theme switch**: the sender puts
@@ -444,8 +544,13 @@ rm -r ~/.config/opendisplay                              # optional: your settin
   encoding runs on the CPU with x264. A 5K iMac streamed at 4096x2304 costs
   noticeably more CPU and shows about 55-70 ms end to end, against ~20 ms for
   an iPhone.
-* **Sway, KDE Plasma and GNOME are untested on real desktops.** See
-  [Supported setups](#supported-setups).
+* **Sway, KDE Plasma, GNOME and patched niri are untested on real
+  desktops.** See [Supported setups](#supported-setups).
+* **niri virtual outputs need a patched niri.** Upstream niri 26.04 has no
+  `create-virtual-output`; use a build with
+  [PR #3800](https://github.com/niri-wm/niri/pull/3800) until it lands. The
+  stock compositor is refused with a message, and `--output <name>` streams an
+  output you create yourself.
 * **Android** is untested beyond a first session: touch, scroll, rotation,
   lock and quit are not checked yet.
 
@@ -515,4 +620,12 @@ The Rust workspace in this directory also holds the protocol crates
 and `od-fake-sender`, which replays a clip into a receiver. Test sender
 changes that create or remove outputs on a nested Hyprland
 (`testbench/nested.sh`), never on your own session; `testbench/` also holds
-the headless Sway, KDE Plasma, GNOME and receiver smoke tests that CI runs.
+the headless Sway, KDE Plasma, GNOME, X11 and receiver smoke tests that CI
+runs. The niri backend and the Apple Pencil uinput device have a headless
+smoke test too; it needs a niri built with [PR
+#3800](https://github.com/niri-wm/niri/pull/3800):
+
+```sh
+NIRI_BIN=/path/to/patched/niri OD_RECEIVER=target/release/od-receiver \
+  linux/testbench/niri-smoke.sh target/release/od-sender
+```

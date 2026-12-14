@@ -11,6 +11,7 @@ pub mod hyprland;
 #[cfg(feature = "kde")]
 pub mod kde;
 pub mod lock;
+pub mod niri;
 pub mod wlroots;
 pub mod x11;
 
@@ -20,7 +21,7 @@ use std::time::Instant;
 
 use anyhow::{Result, bail};
 use clap::ValueEnum;
-use opendisplay_proto::control::{Pencil, Scroll, Touch};
+use opendisplay_proto::control::{Pencil, Proximity, Scroll, Touch};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
 pub enum BackendId {
@@ -32,6 +33,9 @@ pub enum BackendId {
     /// Sway >= 1.10: headless outputs over Sway IPC, sized through
     /// zwlr_output_manager_v1.
     Wlroots,
+    /// niri with virtual outputs (PR #3800): created and sized over the
+    /// niri IPC socket.
+    Niri,
     /// KDE Plasma (KWin): zkde_screencast virtual outputs over PipeWire,
     /// fake-input pointer.
     Kde,
@@ -50,6 +54,7 @@ impl fmt::Display for BackendId {
             BackendId::Hyprland => "hyprland",
             BackendId::Adopt => "adopt",
             BackendId::Wlroots => "wlroots",
+            BackendId::Niri => "niri",
             BackendId::Kde => "kde",
             BackendId::Gnome => "gnome",
             BackendId::Portal => "portal",
@@ -426,8 +431,10 @@ pub type DriftProbe = Box<dyn FnOnce() -> Option<String> + Send>;
 pub trait InputSink: Send {
     fn touch(&mut self, t: &Touch);
     fn scroll(&mut self, s: &Scroll);
-    /// Pencil events are not mapped to the pointer yet; dropped.
+    /// Apple Pencil pressure, tilt, hover and tip state (§6.1 pv 3).
     fn pencil(&mut self, _p: &Pencil) {}
+    /// The pen entered or left the tablet's range (§6.1 pv 3).
+    fn proximity(&mut self, _p: &Proximity) {}
 }
 
 #[cfg(test)]

@@ -39,6 +39,27 @@ impl OutputSnapshot {
             self.scale.max(1) as f64
         }
     }
+
+    /// The output's place in the compositor's logical layout: xdg-output's
+    /// logical size when reported, else the mode divided by its scale.
+    /// `None` until the compositor sent a mode.
+    pub fn logical_rect(&self) -> Option<crate::backend::LayoutRect> {
+        let scale = self.fractional_scale().max(0.01);
+        let (width, height) = if self.logical_width > 0 && self.logical_height > 0 {
+            (self.logical_width, self.logical_height)
+        } else {
+            (
+                (self.width as f64 / scale).round() as i32,
+                (self.height as f64 / scale).round() as i32,
+            )
+        };
+        (width > 0 && height > 0).then_some(crate::backend::LayoutRect {
+            x: self.x,
+            y: self.y,
+            width,
+            height,
+        })
+    }
 }
 
 #[derive(Debug, Clone, Default)]
@@ -208,4 +229,35 @@ pub fn snapshot() -> Result<Snapshot> {
         globals: st.globals,
         outputs,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::OutputSnapshot;
+
+    fn output(width: i32, scale: i32, logical_width: i32, logical_height: i32) -> OutputSnapshot {
+        OutputSnapshot {
+            width,
+            height: width / 2,
+            scale,
+            logical_width,
+            logical_height,
+            x: 1920,
+            y: -100,
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn logical_rect_prefers_xdg_output_then_the_mode() {
+        let xdg = output(2732, 2, 1366, 1024);
+        let r = xdg.logical_rect().unwrap();
+        assert_eq!((r.x, r.y, r.width, r.height), (1920, -100, 1366, 1024));
+        // xdg-output absent (wlroots): mode / integer scale.
+        let wlroots = output(2732, 2, 0, 0);
+        let r = wlroots.logical_rect().unwrap();
+        assert_eq!((r.width, r.height), (1366, 683));
+        // No mode yet.
+        assert!(output(0, 1, 0, 0).logical_rect().is_none());
+    }
 }

@@ -4,7 +4,7 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail};
 use clap::Subcommand;
-use opendisplay_proto::control::{Scroll, Touch, TouchPhase};
+use opendisplay_proto::control::{Pencil, PencilPhase, Proximity, Scroll, Touch, TouchPhase};
 use tracing::{info, warn};
 
 use crate::backend::hyprland::ipc::HyprlandIpc;
@@ -65,6 +65,18 @@ pub enum Dev {
         /// With `--output`: keep the virtual pointer alive this long.
         #[arg(long, default_value_t = 0.5)]
         hold: f64,
+    },
+    /// Create the "OpenDisplay Pen" uinput device. With --stroke, send one
+    /// hover, down, move and up so a tablet app or `evtest` can check
+    /// pressure and tilt. Needs /dev/uinput (see `od-sender doctor`).
+    Pen {
+        /// Keep the device alive this long after the stroke.
+        #[arg(long, default_value_t = 2.0)]
+        hold: f64,
+        /// Send one hover/down/move/up stroke; without it the device is only
+        /// created. The stroke draws wherever the tool is mapped.
+        #[arg(long)]
+        stroke: bool,
     },
     /// Capture an output via ext-image-copy-capture into shm and report frame timing.
     CaptureTest {
@@ -198,7 +210,8 @@ pub fn run(cmd: Dev) -> Result<()> {
             output: Some(name),
             hold,
         } => {
-            let injector = input::InputInjector::start(&name, 1.0)?;
+            let injector =
+                input::InputInjector::start(&name, 1.0, crate::pen::Map::full(), 16.0 / 9.0)?;
             injector.move_to(x, y);
             std::thread::sleep(Duration::from_secs_f64(hold));
             info!("moved the virtual pointer to ({x},{y}) on {name}");
@@ -207,6 +220,7 @@ pub fn run(cmd: Dev) -> Result<()> {
         Dev::InputTest {
             x, y, output: None, ..
         } => input_test(x, y),
+        Dev::Pen { hold, stroke } => pen_test(hold, stroke),
         Dev::Monitors => {
             let ipc = HyprlandIpc::from_env()?;
             info!("{}", ipc.version()?);
@@ -548,7 +562,12 @@ fn input_test(x: f64, y: f64) -> Result<()> {
     let before = ipc.request("cursorpos")?.trim().to_string();
     ipc.create_headless(name)?;
     let m = ipc.configure(name, 1600, 1000, 60, 2.0, Position::AutoRight)?;
-    let injector = input::InputInjector::start(name, m.scale)?;
+    let injector = input::InputInjector::start(
+        name,
+        m.scale,
+        crate::pen::Map::full(),
+        m.width as f64 / m.height.max(1) as f64,
+    )?;
     injector.move_to(x, y);
     std::thread::sleep(Duration::from_millis(150));
     let after = ipc.request("cursorpos")?.trim().to_string();
@@ -880,5 +899,53 @@ fn smoke_capture(
     if move_pointer {
         input.scroll(&Scroll { dx: 0.0, dy: 40.0 });
     }
+    Ok(())
+}
+
+fn pen_test(hold: f64, stroke: bool) -> Result<()> {
+    let mut pen = crate::pen::Pen::open(crate::pen::Map::full(), 4.0 / 3.0)
+        .context("creating the uinput pen (needs a writable /dev/uinput)")?;
+    match crate::pen::node_named(crate::pen::DEVICE_NAME) {
+        Some(node) => info!(
+            "pen device at {}; read it with `evtest {}`",
+            node.display(),
+            node.display()
+        ),
+        None => warn!("pen device created, but no /dev/input node appeared yet"),
+    }
+    if stroke {
+        let pencil = |phase, x, y, pressure| Pencil {
+            phase,
+            x,
+            y,
+            pressure,
+            azimuth: 0.6,
+            altitude: 1.0,
+            rotation: 0.0,
+            t: None,
+        };
+        pen.proximity(&Proximity {
+            entering: true,
+            x: 0.4,
+            y: 0.4,
+        })?;
+        std::thread::sleep(Duration::from_millis(200));
+        pen.pencil(&pencil(PencilPhase::Down, 0.4, 0.4, 0.2))?;
+        std::thread::sleep(Duration::from_millis(200));
+        for (x, pressure) in [(0.5, 0.5), (0.6, 0.9)] {
+            pen.pencil(&pencil(PencilPhase::Move, x, 0.5, pressure))?;
+            std::thread::sleep(Duration::from_millis(200));
+        }
+        pen.pencil(&pencil(PencilPhase::Up, 0.6, 0.5, 0.0))?;
+        std::thread::sleep(Duration::from_millis(200));
+        pen.proximity(&Proximity {
+            entering: false,
+            x: 0.6,
+            y: 0.5,
+        })?;
+        info!("sent hover, down, move (20% -> 50% -> 90% pressure) and up");
+    }
+    std::thread::sleep(Duration::from_secs_f64(hold.max(0.0)));
+    info!("removing the pen device");
     Ok(())
 }

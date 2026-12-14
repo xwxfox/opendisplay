@@ -51,6 +51,10 @@ pub fn doctor(req: &Request, config_path: Option<&Path>) -> bool {
             wlroots_report();
             true
         }
+        Decision::Niri { socket } => {
+            println!("  => niri ({})", socket.display());
+            true
+        }
         Decision::Kde => {
             println!("  => kde");
             true
@@ -142,6 +146,14 @@ pub fn doctor(req: &Request, config_path: Option<&Path>) -> bool {
                 }
             }
         }
+    }
+
+    println!("\npen (Apple Pencil pressure, tilt and hover):");
+    match crate::pen::uinput_writable() {
+        Ok(()) => println!("  /dev/uinput: writable (a session adds \"OpenDisplay Pen\")"),
+        Err(e) => println!(
+            "  /dev/uinput: {e}: pen events are dropped. Install the udev rule from the README, or join the input group, then log in again"
+        ),
     }
 
     println!("\nencoders:");
