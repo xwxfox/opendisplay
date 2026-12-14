@@ -1137,21 +1137,36 @@ final class StreamReceiver: ObservableObject {
     /// Touch events: x/y normalized [0,1] in video space, origin top-left.
     /// Stamped in *Mac* clock time (our clock + sync offset) so the Mac can
     /// measure touch→injection latency without doing its own clock sync.
-    func sendTouch(phase: String, x: Double, y: Double) {
+    func sendTouch(phase: String, x: Double, y: Double, button: String? = nil) {
         var msg: [String: Any] = ["type": "touch", "phase": phase, "x": x, "y": y]
+        if let button { msg["button"] = button }
         if let offset = clockOffsetMs { msg["t"] = nowMs + offset }
         sendControl(msg)
     }
 
     /// Two-finger scroll: dx/dy in video pixels (natural-scrolling sign).
-    func sendScroll(dx: Double, dy: Double) {
-        sendControl(["type": "scroll", "dx": dx, "dy": dy])
+    /// `phase` is optional for older senders; new ones use it to post a real
+    /// trackpad scroll gesture instead of standalone wheel ticks.
+    func sendScroll(dx: Double, dy: Double, phase: String? = nil) {
+        var msg: [String: Any] = ["type": "scroll", "dx": dx, "dy": dy]
+        if let phase { msg["phase"] = phase }
+        sendControl(msg)
     }
 
-    /// Apple Pencil stroke/hover. azimuth and altitude are radians.
-    /// rotation is always 0 until Apple Pencil Pro barrel roll is wired up.
+    /// A recognized multi-touch gesture. `value` is the zoom delta for
+    /// "zoom", degrees for "rotate", and unused for "smartZoom".
+    func sendGesture(kind: String, phase: String, value: Double,
+                     x: Double, y: Double) {
+        sendControl(["type": WireMessage.gesture, "gesture": kind,
+                     "phase": phase, "value": value, "x": x, "y": y])
+    }
+
+    /// Apple Pencil stroke/hover. azimuth, altitude and rotation are radians.
+    /// rotation is the Pencil Pro barrel roll relative to the angle at which
+    /// the pencil woke, and is 0 on Pencils without roll.
     func sendPencil(phase: String, x: Double, y: Double,
-                    pressure: Double, azimuth: Double, altitude: Double) {
+                    pressure: Double, azimuth: Double, altitude: Double,
+                    rotation: Double) {
         var msg: [String: Any] = [
             "type": "pencil",
             "phase": phase,
@@ -1159,9 +1174,25 @@ final class StreamReceiver: ObservableObject {
             "pressure": pressure,
             "azimuth": azimuth,
             "altitude": altitude,
-            "rotation": 0,   // TODO: UIKit rollAngle once Pencil Pro is available
+            "rotation": rotation,
         ]
         if let offset = clockOffsetMs { msg["t"] = nowMs + offset }
+        sendControl(msg)
+    }
+
+    /// A Pencil side gesture, independent of the iPad's preferred action:
+    /// "tap" is a Pencil 2 double-tap, "squeeze" is Pencil Pro's squeeze.
+    /// Senders turn these into stylus buttons or app shortcuts.
+    func sendPencilButton(button: String, down: Bool,
+                          x: Double?, y: Double?, rotation: Double?) {
+        var msg: [String: Any] = [
+            "type": WireMessage.pencilButton,
+            "button": button,
+            "down": down,
+        ]
+        if let x { msg["x"] = x }
+        if let y { msg["y"] = y }
+        if let rotation { msg["rotation"] = rotation }
         sendControl(msg)
     }
 
