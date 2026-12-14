@@ -333,7 +333,30 @@ fn injector_thread(
             }
             InputCmd::Gesture(g) => hardware.gesture(&g),
             InputCmd::Key(k) => hardware.key(&k),
-            InputCmd::Pointer(p) => hardware.pointer(&p),
+            InputCmd::Pointer(p) => {
+                let (ax, ay) = to_abs(p.x, p.y);
+                pointer.motion_absolute(time(start), ax, ay, xe, ye);
+                pointer.frame();
+                match p.phase.as_str() {
+                    "began" if pressed.is_none() => {
+                        let button = match p.button {
+                            2 => BTN_RIGHT,
+                            3 => BTN_MIDDLE,
+                            _ => BTN_LEFT,
+                        };
+                        pointer.button(time(start), button, wl_pointer::ButtonState::Pressed);
+                        pointer.frame();
+                        pressed = Some(button);
+                    }
+                    "ended" | "cancelled" => {
+                        if let Some(button) = pressed.take() {
+                            pointer.button(time(start), button, wl_pointer::ButtonState::Released);
+                            pointer.frame();
+                        }
+                    }
+                    _ => {}
+                }
+            }
             InputCmd::RelativePointer(p) => hardware.relative_pointer(&p),
             InputCmd::PreciseScroll(s) => hardware.precise_scroll(&s),
             InputCmd::HardwareScroll(s) => hardware.hardware_scroll(&s),

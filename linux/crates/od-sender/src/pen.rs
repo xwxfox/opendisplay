@@ -917,6 +917,42 @@ mod tests {
         assert_eq!(at(&up, Axis::Pressure), Some(0));
     }
 
+    #[test]
+    fn pencil_buttons_are_distinct_and_release_on_leave() {
+        let mut st = State::new(Map::full());
+        let tap = st.pencil_button(&PencilButton {
+            button: "tap".into(),
+            down: true,
+            x: None,
+            y: None,
+            rotation: None,
+        });
+        assert_eq!(pressed(&tap, Button::Stylus), Some(true));
+        let squeeze = st.pencil_button(&PencilButton {
+            button: "squeeze".into(),
+            down: true,
+            x: None,
+            y: None,
+            rotation: None,
+        });
+        assert_eq!(pressed(&squeeze, Button::Stylus2), Some(true));
+        let release = st.proximity(&Proximity {
+            entering: false,
+            x: 0.5,
+            y: 0.5,
+        });
+        assert_eq!(pressed(&release, Button::Stylus), Some(false));
+        assert_eq!(pressed(&release, Button::Stylus2), Some(false));
+    }
+
+    #[test]
+    fn barrel_roll_maps_to_abs_z_degrees() {
+        assert_eq!(rotation_units(0.0), 0);
+        assert_eq!(rotation_units(std::f64::consts::FRAC_PI_2), 900);
+        assert_eq!(rotation_units(std::f64::consts::PI), 1800);
+        assert_eq!(rotation_units(-std::f64::consts::FRAC_PI_2), 2700);
+    }
+
     /// The uinput ABI is checked against the kernel where the host allows it;
     /// CI containers usually have no /dev/uinput, so skip there.
     #[test]
