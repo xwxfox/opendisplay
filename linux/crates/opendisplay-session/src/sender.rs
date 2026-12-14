@@ -3,8 +3,9 @@
 use std::time::Duration;
 
 use opendisplay_proto::control::{
-    ControlMessage, Cursor, CursorImg, Hello, Pencil, Ping, Pong, Proximity, Scroll, StreamConfig,
-    Touch, UpdateRequired, Welcome,
+    ControlMessage, Cursor, CursorImg, GestureEvent, HardwareKey, HardwarePointer, HardwareScroll,
+    Hello, Pencil, PencilButton, Ping, Pong, PreciseScroll, Proximity, RelativePointer, Scroll,
+    StreamConfig, Touch, UpdateRequired, Welcome,
 };
 use opendisplay_proto::video::{Telemetry, encode_video_frame};
 use opendisplay_proto::{Deframer, encode_frame, version};
@@ -62,6 +63,14 @@ pub enum SenderAction {
     Touch(Touch),
     Scroll(Scroll),
     Pencil(Pencil),
+    PencilButton(PencilButton),
+    Gesture(GestureEvent),
+    Key(HardwareKey),
+    Pointer(HardwarePointer),
+    RelativePointer(RelativePointer),
+    PreciseScroll(PreciseScroll),
+    HardwareScroll(HardwareScroll),
+    InputReset,
     Proximity(Proximity),
     Stats(serde_json::Value),
     /// Receiver locked; it will come back (§6.1).
@@ -341,6 +350,34 @@ impl SenderSession {
             ControlMessage::Touch(t) => out.push(SenderAction::Touch(t)),
             ControlMessage::Scroll(s) => out.push(SenderAction::Scroll(s)),
             ControlMessage::Pencil(p) => out.push(SenderAction::Pencil(p)),
+            ControlMessage::PencilButton(p) => out.push(SenderAction::PencilButton(p)),
+            ControlMessage::Gesture(g) => out.push(SenderAction::Gesture(g)),
+            ControlMessage::Key(k) => {
+                if self.receiver_pv >= 6 {
+                    out.push(SenderAction::Key(k));
+                }
+            }
+            ControlMessage::Pointer(p) => {
+                if self.receiver_pv >= 6 {
+                    out.push(SenderAction::Pointer(p));
+                }
+            }
+            ControlMessage::RelativePointer(p) => {
+                if self.receiver_pv >= 6 {
+                    out.push(SenderAction::RelativePointer(p));
+                }
+            }
+            ControlMessage::PreciseScroll(s) => {
+                if self.receiver_pv >= 6 {
+                    out.push(SenderAction::PreciseScroll(s));
+                }
+            }
+            ControlMessage::HardwareScroll(s) => {
+                if self.receiver_pv >= 6 {
+                    out.push(SenderAction::HardwareScroll(s));
+                }
+            }
+            ControlMessage::InputReset => out.push(SenderAction::InputReset),
             ControlMessage::Proximity(p) => out.push(SenderAction::Proximity(p)),
             ControlMessage::Stats(v) => out.push(SenderAction::Stats(v)),
             ControlMessage::Sleeping => out.push(SenderAction::ReceiverSleeping),

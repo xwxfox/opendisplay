@@ -15,7 +15,7 @@ use std::fs::{File, OpenOptions};
 use std::io::{self, Write};
 use std::os::fd::AsRawFd;
 
-use opendisplay_proto::control::{Pencil, PencilPhase, Proximity};
+use opendisplay_proto::control::{Pencil, PencilButton, PencilPhase, Proximity};
 use tracing::debug;
 
 use crate::backend::LayoutRect;
@@ -47,6 +47,7 @@ const BTN_STYLUS2: u16 = 0x14c;
 
 const ABS_X: u16 = 0x00;
 const ABS_Y: u16 = 0x01;
+const ABS_Z: u16 = 0x02;
 const ABS_PRESSURE: u16 = 0x18;
 const ABS_DISTANCE: u16 = 0x19;
 const ABS_TILT_X: u16 = 0x1a;
@@ -121,6 +122,7 @@ impl Map {
 pub enum Axis {
     X,
     Y,
+    Rotation,
     Pressure,
     Distance,
     TiltX,
@@ -132,6 +134,7 @@ impl Axis {
         match self {
             Self::X => ABS_X,
             Self::Y => ABS_Y,
+            Self::Rotation => ABS_Z,
             Self::Pressure => ABS_PRESSURE,
             Self::Distance => ABS_DISTANCE,
             Self::TiltX => ABS_TILT_X,
@@ -147,6 +150,10 @@ pub enum Button {
     ToolPen,
     /// Tip on the surface (`BTN_TOUCH`).
     Touch,
+    /// Pencil double-tap (`BTN_STYLUS`).
+    Stylus,
+    /// Pencil Pro squeeze (`BTN_STYLUS2`).
+    Stylus2,
 }
 
 impl Button {
@@ -154,6 +161,8 @@ impl Button {
         match self {
             Self::ToolPen => BTN_TOOL_PEN,
             Self::Touch => BTN_TOUCH,
+            Self::Stylus => BTN_STYLUS,
+            Self::Stylus2 => BTN_STYLUS2,
         }
     }
 }
@@ -208,6 +217,16 @@ fn pressure_units(p: f64) -> i32 {
     (p.clamp(0.0, 1.0) * RANGE as f64).round() as i32
 }
 
+/// Pencil rotation is radians relative to the angle at which the pencil woke.
+/// libinput wants ABS_Z in tenths of a degree clockwise from north.
+fn rotation_units(radians: f64) -> i32 {
+    if !radians.is_finite() {
+        return 0;
+    }
+    let degrees = radians.to_degrees().rem_euclid(360.0);
+    (degrees * 10.0).round().clamp(0.0, 3599.0) as i32
+}
+
 /// The pen's protocol state: when the tool is in range, when the tip is
 /// down, and the evdev changes each message becomes.
 #[derive(Debug, Clone)]
@@ -215,6 +234,8 @@ pub struct State {
     map: Map,
     in_range: bool,
     down: bool,
+    stylus: bool,
+    stylus2: bool,
 }
 
 impl State {
@@ -223,6 +244,8 @@ impl State {
             map,
             in_range: false,
             down: false,
+            stylus: false,
+            stylus2: false,
         }
     }
 
@@ -289,6 +312,29 @@ impl State {
         out
     }
 
+    /// `pencilButton` (§6.1): Pencil double-tap and squeeze as two distinct
+    /// stylus buttons. A press upgrades the device to in-range when the first
+    /// proximity message was lost.
+    pub fn pencil_button(&mut self, p: &PencilButton) -> Vec<Change> {
+        let mut out = Vec::new();
+        self.enter(&mut out);
+        let (button, held) = match p.button.as_str() {
+            "tap" => (Button::Stylus, &mut self.stylus),
+            "squeeze" => (Button::Stylus2, &mut self.stylus2),
+            _ => return out,
+        };
+        if p.down {
+            if !*held {
+                *held = true;
+                out.push(Change::Button(button, true));
+            }
+        } else if *held {
+            *held = false;
+            out.push(Change::Button(button, false));
+        }
+        out
+    }
+
     /// `proximity` (§6.1): enter or leave the tablet's range. Idempotent: the
     /// iPad repeats enter around a stroke and leave after it.
     pub fn proximity(&mut self, p: &Proximity) -> Vec<Change> {
@@ -313,6 +359,14 @@ impl State {
                 out.push(Change::Button(Button::Touch, false));
                 out.push(Change::Axis(Axis::Pressure, 0));
             }
+            if self.stylus {
+                self.stylus = false;
+                out.push(Change::Button(Button::Stylus, false));
+            }
+            if self.stylus2 {
+                self.stylus2 = false;
+                out.push(Change::Button(Button::Stylus2, false));
+            }
             if self.in_range {
                 self.in_range = false;
                 out.push(Change::Button(Button::ToolPen, false));
@@ -334,6 +388,7 @@ impl State {
         out.extend([
             Change::Axis(Axis::X, x),
             Change::Axis(Axis::Y, y),
+            Change::Axis(Axis::Rotation, rotation_units(p.rotation)),
             Change::Axis(Axis::Pressure, pressure),
             Change::Axis(Axis::Distance, distance),
             Change::Axis(Axis::TiltX, tilt_x),
@@ -415,6 +470,7 @@ impl Device {
         for (code, abs) in [
             (ABS_X, AbsInfo::new(0, RANGE, res_x)),
             (ABS_Y, AbsInfo::new(0, RANGE, res_y)),
+            (ABS_Z, AbsInfo::new(0, 3600, 10)),
             (ABS_PRESSURE, AbsInfo::new(0, RANGE, 0)),
             (ABS_DISTANCE, AbsInfo::new(0, 255, 0)),
             (ABS_TILT_X, AbsInfo::new(-90, 90, TILT_RESOLUTION)),
@@ -579,6 +635,10 @@ impl Pen {
 
     pub fn pencil(&mut self, p: &Pencil) -> io::Result<()> {
         self.device.emit(&self.state.pencil(p))
+    }
+
+    pub fn pencil_button(&mut self, p: &PencilButton) -> io::Result<()> {
+        self.device.emit(&self.state.pencil_button(p))
     }
 
     pub fn proximity(&mut self, p: &Proximity) -> io::Result<()> {

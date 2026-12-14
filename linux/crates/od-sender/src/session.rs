@@ -1292,6 +1292,46 @@ async fn session<S: AsyncRead + AsyncWrite + Unpin>(
                             i.pencil(&p);
                         }
                     }
+                    SenderAction::PencilButton(p) => {
+                        if let Some(i) = active.as_mut().and_then(|a| a.input.as_mut()) {
+                            i.pencil_button(&p);
+                        }
+                    }
+                    SenderAction::Gesture(g) => {
+                        if let Some(i) = active.as_mut().and_then(|a| a.input.as_mut()) {
+                            i.gesture(&g);
+                        }
+                    }
+                    SenderAction::Key(k) => {
+                        if let Some(i) = active.as_mut().and_then(|a| a.input.as_mut()) {
+                            i.key(&k);
+                        }
+                    }
+                    SenderAction::Pointer(p) => {
+                        if let Some(i) = active.as_mut().and_then(|a| a.input.as_mut()) {
+                            i.pointer(&p);
+                        }
+                    }
+                    SenderAction::RelativePointer(p) => {
+                        if let Some(i) = active.as_mut().and_then(|a| a.input.as_mut()) {
+                            i.relative_pointer(&p);
+                        }
+                    }
+                    SenderAction::PreciseScroll(s) => {
+                        if let Some(i) = active.as_mut().and_then(|a| a.input.as_mut()) {
+                            i.precise_scroll(&s);
+                        }
+                    }
+                    SenderAction::HardwareScroll(s) => {
+                        if let Some(i) = active.as_mut().and_then(|a| a.input.as_mut()) {
+                            i.hardware_scroll(&s);
+                        }
+                    }
+                    SenderAction::InputReset => {
+                        if let Some(i) = active.as_mut().and_then(|a| a.input.as_mut()) {
+                            i.reset_input();
+                        }
+                    }
                     SenderAction::Proximity(p) => {
                         debug!("proximity entering={} {:.3},{:.3}", p.entering, p.x, p.y);
                         if let Some(i) = active.as_mut().and_then(|a| a.input.as_mut()) {

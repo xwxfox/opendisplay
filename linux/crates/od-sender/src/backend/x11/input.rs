@@ -5,7 +5,10 @@
 use std::sync::mpsc;
 
 use anyhow::{Context, Result};
-use opendisplay_proto::control::{Pencil, Proximity, Scroll, Touch, TouchPhase};
+use opendisplay_proto::control::{
+    GestureEvent, HardwareKey, HardwarePointer, HardwareScroll, Pencil, PencilButton, PreciseScroll,
+    Proximity, RelativePointer, Scroll, Touch, TouchPhase,
+};
 use tracing::{debug, warn};
 use x11rb::connection::Connection;
 use x11rb::protocol::xproto::{BUTTON_PRESS_EVENT, BUTTON_RELEASE_EVENT, MOTION_NOTIFY_EVENT};
@@ -14,6 +17,7 @@ use x11rb::protocol::xtest::ConnectionExt as _;
 use super::capture::{Origin, Rect};
 use crate::backend::{InputSink, LayoutRect};
 use crate::bounded::{BoundedThread, DROP_JOIN};
+use crate::hardware::Hardware;
 use crate::pen;
 
 /// Wheel clicks for a two-finger scroll across the display's full height.
@@ -115,6 +119,14 @@ enum Cmd {
     Touch(Touch),
     Scroll(Scroll),
     Pencil(Pencil),
+    PencilButton(PencilButton),
+    Gesture(GestureEvent),
+    Key(HardwareKey),
+    Pointer(HardwarePointer),
+    RelativePointer(RelativePointer),
+    PreciseScroll(PreciseScroll),
+    HardwareScroll(HardwareScroll),
+    Reset,
     Proximity(Proximity),
 }
 
@@ -170,6 +182,7 @@ impl XTestInput {
                     }
                 }
             };
+            let mut hardware = Hardware::open(Some(map_for(mapper.rect)));
             let send = |c: Call| {
                 let r = match c {
                     Call::Motion(x, y) => conn.xtest_fake_input(
@@ -219,7 +232,13 @@ impl XTestInput {
                 for cmd in std::iter::once(first).chain(rx.try_iter()) {
                     match cmd {
                         Cmd::Touch(t) => calls.extend(mapper.touch(&t)),
-                        Cmd::Scroll(s) => calls.extend(mapper.scroll(&s)),
+                        Cmd::Scroll(s) => {
+                            if hardware.has_touch() && s.phase.is_some() {
+                                hardware.scroll(&s);
+                            } else {
+                                calls.extend(mapper.scroll(&s));
+                            }
+                        }
                         Cmd::Pencil(p) => {
                             flush(&mut calls);
                             let _ = conn.flush();
@@ -228,6 +247,19 @@ impl XTestInput {
                                 pen_broken |= pn.pencil(&p).is_err();
                             }
                         }
+                        Cmd::PencilButton(p) => {
+                            if let Some(pn) = pen.as_mut() {
+                                pn.set_map(map_for(mapper.rect));
+                                pen_broken |= pn.pencil_button(&p).is_err();
+                            }
+                        }
+                        Cmd::Gesture(g) => hardware.gesture(&g),
+                        Cmd::Key(k) => hardware.key(&k),
+                        Cmd::Pointer(p) => hardware.pointer(&p),
+                        Cmd::RelativePointer(p) => hardware.relative_pointer(&p),
+                        Cmd::PreciseScroll(s) => hardware.precise_scroll(&s),
+                        Cmd::HardwareScroll(s) => hardware.hardware_scroll(&s),
+                        Cmd::Reset => hardware.reset(),
                         Cmd::Proximity(p) => {
                             flush(&mut calls);
                             let _ = conn.flush();
@@ -246,6 +278,7 @@ impl XTestInput {
                 let _ = conn.flush();
             }
             mapper.release().into_iter().for_each(&send);
+            hardware.reset();
             let _ = conn.flush();
             debug!("x11 input thread done");
         })?;
@@ -281,6 +314,38 @@ impl InputSink for XTestInput {
 
     fn pencil(&mut self, p: &Pencil) {
         self.send(Cmd::Pencil(p.clone()));
+    }
+
+    fn pencil_button(&mut self, p: &PencilButton) {
+        self.send(Cmd::PencilButton(p.clone()));
+    }
+
+    fn gesture(&mut self, g: &GestureEvent) {
+        self.send(Cmd::Gesture(g.clone()));
+    }
+
+    fn key(&mut self, k: &HardwareKey) {
+        self.send(Cmd::Key(k.clone()));
+    }
+
+    fn pointer(&mut self, p: &HardwarePointer) {
+        self.send(Cmd::Pointer(p.clone()));
+    }
+
+    fn relative_pointer(&mut self, p: &RelativePointer) {
+        self.send(Cmd::RelativePointer(p.clone()));
+    }
+
+    fn precise_scroll(&mut self, s: &PreciseScroll) {
+        self.send(Cmd::PreciseScroll(s.clone()));
+    }
+
+    fn hardware_scroll(&mut self, s: &HardwareScroll) {
+        self.send(Cmd::HardwareScroll(s.clone()));
+    }
+
+    fn reset_input(&mut self) {
+        self.send(Cmd::Reset);
     }
 
     fn proximity(&mut self, p: &Proximity) {
@@ -323,6 +388,7 @@ mod tests {
             phase,
             x,
             y,
+            button: None,
             t: None,
         }
     }
@@ -357,29 +423,29 @@ mod tests {
     #[test]
     fn scroll_accumulates_into_wheel_clicks() {
         let mut m = Mapper::new(R); // step 8.44 video pixels
-        assert!(m.scroll(&Scroll { dx: 0.0, dy: 5.0 }).is_empty());
+        assert!(m.scroll(&Scroll { dx: 0.0, dy: 5.0, phase: None, x: None, y: None }).is_empty());
         assert_eq!(
-            m.scroll(&Scroll { dx: 0.0, dy: 5.0 }),
+            m.scroll(&Scroll { dx: 0.0, dy: 5.0, phase: None, x: None, y: None }),
             [Call::Button(4, true), Call::Button(4, false)]
         );
-        let up = m.scroll(&Scroll { dx: 0.0, dy: -20.0 });
+        let up = m.scroll(&Scroll { dx: 0.0, dy: -20.0, phase: None, x: None, y: None });
         assert_eq!(up.len(), 4, "{up:?}");
         assert!(up.iter().all(|c| matches!(c, Call::Button(5, _))));
-        let side = m.scroll(&Scroll { dx: 9.0, dy: 0.0 });
+        let side = m.scroll(&Scroll { dx: 9.0, dy: 0.0, phase: None, x: None, y: None });
         assert_eq!(side, [Call::Button(6, true), Call::Button(6, false)]);
     }
 
     #[test]
     fn nonsense_scroll_is_bounded_and_does_not_stick() {
         let mut m = Mapper::new(R);
-        let huge = m.scroll(&Scroll { dx: 0.0, dy: 1e300 });
+        let huge = m.scroll(&Scroll { dx: 0.0, dy: 1e300, phase: None, x: None, y: None });
         assert_eq!(huge.len(), 2 * MAX_CLICKS_PER_EVENT as usize);
         for bad in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
-            assert!(m.scroll(&Scroll { dx: bad, dy: bad }).is_empty());
+            assert!(m.scroll(&Scroll { dx: bad, dy: bad, phase: None, x: None, y: None }).is_empty());
         }
         // Scrolling still works afterwards, from a clean remainder.
         assert_eq!(
-            m.scroll(&Scroll { dx: 0.0, dy: 9.0 }),
+            m.scroll(&Scroll { dx: 0.0, dy: 9.0, phase: None, x: None, y: None }),
             [Call::Button(4, true), Call::Button(4, false)]
         );
     }

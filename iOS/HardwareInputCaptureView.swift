@@ -150,6 +150,7 @@ class HardwareInputCaptureView: UIView, UIPointerInteractionDelegate {
     }
 
     override var canBecomeFirstResponder: Bool { canForward }
+    override var editingInteractionConfiguration: UIEditingInteractionConfiguration { .none }
 
     override func didMoveToWindow() {
         super.didMoveToWindow()
@@ -242,7 +243,14 @@ class HardwareInputCaptureView: UIView, UIPointerInteractionDelegate {
         for press in presses {
             guard let key = press.key else { unhandled.insert(press); continue }
             currentModifiers = UInt(key.modifierFlags.rawValue)
-            let code = Int(key.keyCode.rawValue)
+            var code = Int(key.keyCode.rawValue)
+            // The Globe/Fn key is a language-switch usage. With the option on,
+            // make it the host's Super/Command key instead of letting iPadOS
+            // consume it as an input-source switch.
+            if UserDefaults.standard.bool(forKey: "globeAsSuper"),
+               code == 0x90 || code == 0x87 {
+                code = 0xE3
+            }
             let input = HardwareInput.Key(code: code, down: down,
                                           mod: UInt(key.modifierFlags.rawValue))
             guard input.isValid else { unhandled.insert(press); continue }

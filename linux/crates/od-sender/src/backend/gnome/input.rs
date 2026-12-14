@@ -158,6 +158,7 @@ mod tests {
             phase,
             x,
             y,
+            button: None,
             t: None,
         }
     }
@@ -217,7 +218,7 @@ mod tests {
             );
             // Scroll is in logical pixels either way.
             assert_eq!(
-                m.scroll(&Scroll { dx: 0.0, dy: 20.0 }),
+                m.scroll(&Scroll { dx: 0.0, dy: 20.0, phase: None, x: None, y: None }),
                 [Call::Axis(0.0, -10.0, AXIS_SOURCE_FINGER)]
             );
         }
@@ -227,9 +228,9 @@ mod tests {
     fn scroll_flips_sign_and_divides_by_scale() {
         let m = Mapper::new(100.0, 100.0, 2.0);
         assert_eq!(
-            m.scroll(&Scroll { dx: 4.0, dy: -20.0 }),
+            m.scroll(&Scroll { dx: 4.0, dy: -20.0, phase: None, x: None, y: None }),
             [Call::Axis(-2.0, 10.0, AXIS_SOURCE_FINGER)]
         );
-        assert!(m.scroll(&Scroll { dx: 0.0, dy: 0.0 }).is_empty());
+        assert!(m.scroll(&Scroll { dx: 0.0, dy: 0.0, phase: None, x: None, y: None }).is_empty());
     }
 }

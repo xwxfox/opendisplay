@@ -8,11 +8,15 @@ use std::sync::mpsc;
 use std::time::Instant;
 
 use anyhow::{Context, Result, bail};
-use opendisplay_proto::control::{Pencil, Proximity, Scroll, Touch, TouchPhase};
+use opendisplay_proto::control::{
+    GestureEvent, HardwareKey, HardwarePointer, HardwareScroll, Pencil, PencilButton,
+    PreciseScroll, Proximity, RelativePointer, Scroll, Touch, TouchPhase,
+};
 use tracing::{debug, warn};
 
 use crate::backend::{DisplayInfo, InputSink, LayoutRect};
 use crate::bounded::{BoundedThread, DROP_JOIN};
+use crate::hardware::Hardware;
 use crate::pen;
 use crate::wayland::registry;
 use wayland_client::protocol::{wl_output, wl_pointer, wl_registry, wl_seat};
@@ -22,12 +26,22 @@ use wayland_protocols_wlr::virtual_pointer::v1::client::{
 };
 
 const BTN_LEFT: u32 = 0x110;
+const BTN_RIGHT: u32 = 0x111;
+const BTN_MIDDLE: u32 = 0x112;
 
 #[derive(Debug)]
 enum InputCmd {
     Touch(Touch),
     Scroll(Scroll),
     Pencil(Pencil),
+    PencilButton(PencilButton),
+    Gesture(GestureEvent),
+    Key(HardwareKey),
+    Pointer(HardwarePointer),
+    RelativePointer(RelativePointer),
+    PreciseScroll(PreciseScroll),
+    HardwareScroll(HardwareScroll),
+    Reset,
     Proximity(Proximity),
     /// Move without pressing (used by the self-test).
     Move {
@@ -174,6 +188,38 @@ impl InputSink for InputInjector {
         self.send(InputCmd::Pencil(p.clone()));
     }
 
+    fn pencil_button(&mut self, p: &PencilButton) {
+        self.send(InputCmd::PencilButton(p.clone()));
+    }
+
+    fn gesture(&mut self, g: &GestureEvent) {
+        self.send(InputCmd::Gesture(g.clone()));
+    }
+
+    fn key(&mut self, k: &HardwareKey) {
+        self.send(InputCmd::Key(k.clone()));
+    }
+
+    fn pointer(&mut self, p: &HardwarePointer) {
+        self.send(InputCmd::Pointer(p.clone()));
+    }
+
+    fn relative_pointer(&mut self, p: &RelativePointer) {
+        self.send(InputCmd::RelativePointer(p.clone()));
+    }
+
+    fn precise_scroll(&mut self, s: &PreciseScroll) {
+        self.send(InputCmd::PreciseScroll(s.clone()));
+    }
+
+    fn hardware_scroll(&mut self, s: &HardwareScroll) {
+        self.send(InputCmd::HardwareScroll(s.clone()));
+    }
+
+    fn reset_input(&mut self) {
+        self.send(InputCmd::Reset);
+    }
+
     fn proximity(&mut self, p: &Proximity) {
         self.send(InputCmd::Proximity(p.clone()));
     }
@@ -249,6 +295,7 @@ fn injector_thread(
             None
         }
     };
+    let mut hardware = Hardware::open(Some(pen_map));
     let start = Instant::now();
     let time = |start: Instant| start.elapsed().as_millis() as u32;
     // Extents are the output's physical size; x/y are normalised (§7).
@@ -259,7 +306,7 @@ fn injector_thread(
             (y.clamp(0.0, 1.0) * ye as f64).round() as u32,
         )
     };
-    let mut pressed = false;
+    let mut pressed: Option<u32> = None;
     for cmd in rx {
         match cmd {
             InputCmd::Stop => break,
@@ -276,6 +323,27 @@ fn injector_thread(
                     }
                 }
             }
+            InputCmd::PencilButton(p) => {
+                if let Some(pn) = pen.as_mut() {
+                    if let Err(e) = pn.pencil_button(&p) {
+                        warn!("pen: {e}; dropping the virtual pen");
+                        pen = None;
+                    }
+                }
+            }
+            InputCmd::Gesture(g) => hardware.gesture(&g),
+            InputCmd::Key(k) => hardware.key(&k),
+            InputCmd::Pointer(p) => hardware.pointer(&p),
+            InputCmd::RelativePointer(p) => hardware.relative_pointer(&p),
+            InputCmd::PreciseScroll(s) => hardware.precise_scroll(&s),
+            InputCmd::HardwareScroll(s) => hardware.hardware_scroll(&s),
+            InputCmd::Reset => {
+                hardware.reset();
+                if let Some(button) = pressed.take() {
+                    pointer.button(time(start), button, wl_pointer::ButtonState::Released);
+                    pointer.frame();
+                }
+            }
             InputCmd::Proximity(p) => {
                 if let Some(pn) = pen.as_mut() {
                     if let Err(e) = pn.proximity(&p) {
@@ -290,51 +358,56 @@ fn injector_thread(
                 pointer.frame();
                 match t.phase {
                     TouchPhase::Began => {
-                        if !pressed {
-                            pointer.button(time(start), BTN_LEFT, wl_pointer::ButtonState::Pressed);
+                        if pressed.is_none() {
+                            let button = match t.button.as_deref() {
+                                Some("right") => BTN_RIGHT,
+                                Some("middle") => BTN_MIDDLE,
+                                _ => BTN_LEFT,
+                            };
+                            pointer.button(time(start), button, wl_pointer::ButtonState::Pressed);
                             pointer.frame();
-                            pressed = true;
+                            pressed = Some(button);
                         }
                     }
                     TouchPhase::Moved => {}
                     TouchPhase::Ended | TouchPhase::Cancelled => {
-                        if pressed {
-                            pointer.button(
-                                time(start),
-                                BTN_LEFT,
-                                wl_pointer::ButtonState::Released,
-                            );
+                        if let Some(button) = pressed.take() {
+                            pointer.button(time(start), button, wl_pointer::ButtonState::Released);
                             pointer.frame();
-                            pressed = false;
                         }
                     }
                 }
             }
             InputCmd::Scroll(s) => {
-                // §6.1: deltas in video pixels with natural-scrolling sign
-                // (content follows the fingers). wl_pointer's positive vertical
-                // axis scrolls content up, so the sign flips; units are logical pixels.
-                pointer.axis_source(wl_pointer::AxisSource::Finger);
-                if s.dy != 0.0 {
-                    pointer.axis(time(start), wl_pointer::Axis::VerticalScroll, -s.dy / scale);
+                if hardware.has_touch() && s.phase.is_some() {
+                    hardware.scroll(&s);
+                } else {
+                    // §6.1: deltas in video pixels with natural-scrolling sign
+                    // (content follows the fingers). wl_pointer's positive vertical
+                    // axis scrolls content up, so the sign flips; units are logical pixels.
+                    pointer.axis_source(wl_pointer::AxisSource::Finger);
+                    if s.dy != 0.0 {
+                        pointer.axis(time(start), wl_pointer::Axis::VerticalScroll, -s.dy / scale);
+                    }
+                    if s.dx != 0.0 {
+                        pointer.axis(
+                            time(start),
+                            wl_pointer::Axis::HorizontalScroll,
+                            -s.dx / scale,
+                        );
+                    }
+                    pointer.frame();
                 }
-                if s.dx != 0.0 {
-                    pointer.axis(
-                        time(start),
-                        wl_pointer::Axis::HorizontalScroll,
-                        -s.dx / scale,
-                    );
-                }
-                pointer.frame();
             }
         }
         conn.flush()?;
         queue.dispatch_pending(&mut st)?;
     }
-    if pressed {
-        pointer.button(time(start), BTN_LEFT, wl_pointer::ButtonState::Released);
+    if let Some(button) = pressed.take() {
+        pointer.button(time(start), button, wl_pointer::ButtonState::Released);
         pointer.frame();
     }
+    hardware.reset();
     // Remove the pen before the final roundtrip, which can stall.
     drop(pen);
     pointer.destroy();

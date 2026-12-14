@@ -52,6 +52,8 @@ final class InputHostingController: UIHostingController<AnyView> {
         }
     }
     override var prefersPointerLocked: Bool { wantsPointerLock }
+    override var prefersHomeIndicatorAutoHidden: Bool { true }
+    override var preferredScreenEdgesDeferringSystemGestures: UIRectEdge { .all }
 }
 
 final class ReceiverSceneDelegate: UIResponder, UIWindowSceneDelegate {
@@ -628,6 +630,7 @@ private struct DeviceNameField: View {
 /// Keep shortcut preferences separate from high-frequency receiver statistics.
 struct KeyboardShortcutSettingsView: View {
     @AppStorage("swapCommandAndOption") private var swapCommandAndOption = false
+    @AppStorage("globeAsSuper") private var globeAsSuper = false
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             Toggle(String(localized: "Mac shortcut mode", table: "InputStrings"), isOn: $swapCommandAndOption)
@@ -637,6 +640,9 @@ struct KeyboardShortcutSettingsView: View {
                 Text(String(localized: "Use Option instead of Command for Mac shortcuts: Option-Tab switches Mac apps; Option-Space opens Mac search; Option-C/V copies/pastes. Use Command for Mac Option shortcuts. Shift and Control keep their usual roles.", table: "InputStrings"))
                     .font(.caption)
             }
+            Toggle("Globe key sends Super", isOn: $globeAsSuper)
+            Text("Maps the keyboard's Globe/Fn key to the host's Super (Command on macOS) key. If iPadOS still changes input sources, set Settings > General > Keyboard > Hardware Keyboard > Globe Key to No Action or Guided Access.")
+                .font(.caption).foregroundStyle(.secondary)
         }
     }
 }
@@ -1260,14 +1266,20 @@ struct VideoLayerView: UIViewRepresentable {
                 guard dx != 0 || dy != 0 else { return }
                 // Deltas in video pixels, natural-scrolling direction. The
                 // first movement carries "began" so the sender can post a
-                // real trackpad-style scroll instead of wheel ticks.
+                // real trackpad-style scroll instead of wheel ticks. The
+                // center lets a touchscreen-capable sender move two real
+                // contacts under the fingers.
+                let center = normalized(recognizer.location(in: self))
                 receiver?.sendScroll(dx: dx, dy: dy,
-                                     phase: panScrolling ? "changed" : "began")
+                                     phase: panScrolling ? "changed" : "began",
+                                     x: center?.x, y: center?.y)
                 panScrolling = true
             case .ended, .cancelled, .failed:
                 if panScrolling {
+                    let center = normalized(recognizer.location(in: self))
                     receiver?.sendScroll(dx: 0, dy: 0,
-                                         phase: recognizer.state == .ended ? "ended" : "cancelled")
+                                         phase: recognizer.state == .ended ? "ended" : "cancelled",
+                                         x: center?.x, y: center?.y)
                 }
                 panScrolling = false
                 twoFingerActive = false
