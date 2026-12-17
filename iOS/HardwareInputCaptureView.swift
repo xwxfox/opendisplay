@@ -9,8 +9,14 @@ class HardwareInputCaptureView: UIView, UIPointerInteractionDelegate {
     var normalizeHardwarePoint: ((CGPoint) -> (x: Double, y: Double)?)?
     private var inputEnabled = false
     private var inputRequested = false
+    private var lockPointer = true
+
+    private var usesRelativePointer: Bool {
+        lockPointer && hardwareReceiver?.macSupportsRelativePointer == true
+    }
     private var pressedKeys = Set<Int>()
     private var pointerButton: Int?
+    private let secondaryClick = UITapGestureRecognizer()
     private var scrollGesture = TrackpadScrollGesture()
     private var mice: [GCMouse] = []
     private var relativePeerBound = false
@@ -35,12 +41,20 @@ class HardwareInputCaptureView: UIView, UIPointerInteractionDelegate {
             && hardwareReceiver?.macSupportsHardwareInput == true
     }
 
+    var forwardsHardwareGestures: Bool { canForward }
+
     override init(frame: CGRect) {
         super.init(frame: frame)
         let hover = UIHoverGestureRecognizer(target: self, action: #selector(hovered(_:)))
         hover.allowedTouchTypes = [NSNumber(value: UITouch.TouchType.indirectPointer.rawValue)]
         hover.cancelsTouchesInView = false
         addGestureRecognizer(hover)
+
+        secondaryClick.addTarget(self, action: #selector(secondaryClicked(_:)))
+        secondaryClick.allowedTouchTypes = [NSNumber(value: UITouch.TouchType.indirectPointer.rawValue)]
+        secondaryClick.buttonMaskRequired = .secondary
+        secondaryClick.isEnabled = false
+        addGestureRecognizer(secondaryClick)
 
         // A trackpad scroll has zero UITouches. Reusing the two-finger touch
         // recognizer drops it or accidentally emits a click.
@@ -95,7 +109,13 @@ class HardwareInputCaptureView: UIView, UIPointerInteractionDelegate {
         unbindMice()
     }
 
-    func configureHardwareInput(receiver: StreamReceiver, enabled: Bool) {
+    func configureHardwareInput(receiver: StreamReceiver, enabled: Bool, lockPointer: Bool) {
+        let pointerModeChanged = self.lockPointer != lockPointer
+        if pointerModeChanged {
+            releaseHardwareInput()
+            unbindMice()
+            self.lockPointer = lockPointer
+        }
         let mapping: HardwareKeyboardMapping = UserDefaults.standard.bool(forKey: "swapCommandAndOption")
             ? .commandOption : .standard
         if keyboardMapping != mapping {
@@ -118,7 +138,7 @@ class HardwareInputCaptureView: UIView, UIPointerInteractionDelegate {
                 .receive(on: DispatchQueue.main)
                 .sink { [weak self] _ in self?.refreshInputAvailability(rebind: true) }
         }
-        refreshInputAvailability(rebind: receiverChanged)
+        refreshInputAvailability(rebind: receiverChanged || pointerModeChanged)
     }
 
     private func refreshInputAvailability(rebind: Bool) {
@@ -127,8 +147,9 @@ class HardwareInputCaptureView: UIView, UIPointerInteractionDelegate {
             && receiver.macSupportsHardwareInput
         let changed = effective != inputEnabled
         inputEnabled = effective
+        secondaryClick.isEnabled = effective && !usesRelativePointer
         if effective {
-            refreshHardwareFocus(rebind: rebind || changed || relativePeerBound != receiver.macSupportsRelativePointer)
+            refreshHardwareFocus(rebind: rebind || changed || relativePeerBound != usesRelativePointer)
         } else if changed {
             releaseHardwareInput()
             unbindMice()
@@ -139,7 +160,7 @@ class HardwareInputCaptureView: UIView, UIPointerInteractionDelegate {
     private func updatePointerLock(force: Bool = false) {
         let controller = window?.rootViewController as? InputHostingController
         controller?.wantsPointerLock =
-            canForward && hardwareReceiver?.macSupportsRelativePointer == true && !mice.isEmpty
+            canForward && usesRelativePointer && !mice.isEmpty
         if force { controller?.setNeedsUpdateOfPrefersPointerLocked() }
     }
 
@@ -184,7 +205,7 @@ class HardwareInputCaptureView: UIView, UIPointerInteractionDelegate {
                 // Rebind at the first eligible attempt, not only in the early
                 // notification callback where canForward may still be false.
                 if (rebind && !rebound)
-                    || (self.hardwareReceiver?.macSupportsRelativePointer == true && self.mice.isEmpty) {
+                    || (self.usesRelativePointer && self.mice.isEmpty) {
                     self.bindRelativeMice()
                     rebound = true
                 }
@@ -242,18 +263,12 @@ class HardwareInputCaptureView: UIView, UIPointerInteractionDelegate {
         var unhandled = Set<UIPress>()
         for press in presses {
             guard let key = press.key else { unhandled.insert(press); continue }
-            currentModifiers = UInt(key.modifierFlags.rawValue)
-            var code = Int(key.keyCode.rawValue)
-            // The Globe/Fn key is a language-switch usage. With the option on,
-            // make it the host's Super/Command key instead of letting iPadOS
-            // consume it as an input-source switch.
-            if UserDefaults.standard.bool(forKey: "globeAsSuper"),
-               code == 0x90 || code == 0x87 {
-                code = 0xE3
-            }
-            let input = HardwareInput.Key(code: code, down: down,
-                                          mod: UInt(key.modifierFlags.rawValue))
-            guard input.isValid else { unhandled.insert(press); continue }
+            currentModifiers = UInt(key.modifierFlags.rawValue) & HardwareInput.modifierMask
+            let usage = Int(key.keyCode.rawValue)
+            // UIKit reports the Magic Keyboard's Globe key as usage 0x29D.
+            let globeAsSuper = usage == 0x29D && UserDefaults.standard.bool(forKey: "globeAsSuper")
+            let code = globeAsSuper ? 0xE3 : usage
+            guard HardwareInput.supportedKey(code) else { unhandled.insert(press); continue }
             if down {
                 guard pressedKeys.insert(code).inserted else { continue }
             } else {
@@ -265,6 +280,7 @@ class HardwareInputCaptureView: UIView, UIPointerInteractionDelegate {
                     currentModifiers |= bit
                 } else { currentModifiers &= ~bit }
             }
+            let input = HardwareInput.Key(code: code, down: down, mod: currentModifiers)
             hardwareReceiver?.sendHardwareKey(keyboardMapping.key(input))
         }
         return unhandled
@@ -276,7 +292,7 @@ class HardwareInputCaptureView: UIView, UIPointerInteractionDelegate {
         guard let touch = touches.first(where: { $0.type == .indirectPointer }) else { return false }
         guard inputRequested else { return true }
         guard hardwareReceiver?.macSupportsHardwareInput == true else { return false }
-        if hardwareReceiver?.macSupportsRelativePointer == true {
+        if usesRelativePointer {
             // Raw GCMouse owns buttons when present. UIKit remains a relative
             // fallback on devices whose trackpad is not exposed through it.
             guard mice.isEmpty, canForward,
@@ -288,7 +304,7 @@ class HardwareInputCaptureView: UIView, UIPointerInteractionDelegate {
             hardwareReceiver?.sendRelativePointer(.init(
                 phase: phase, dx: 0, dy: 0, button: pointerButton ?? 1,
                 clicks: min(max(touch.tapCount, 1), 3),
-                mod: keyboardMapping.modifiers(UInt(event?.modifierFlags.rawValue ?? 0))))
+                mod: keyboardMapping.modifiers(UInt(event?.modifierFlags.rawValue ?? 0) & HardwareInput.modifierMask)))
             if phase == .ended || phase == .cancelled { pointerButton = nil }
             return true
         }
@@ -296,27 +312,40 @@ class HardwareInputCaptureView: UIView, UIPointerInteractionDelegate {
               let point = normalizeHardwarePoint?(touch.location(in: self)),
               let phase = HardwareInput.Pointer.Phase(rawValue: phase) else { return true }
         if phase == .began {
+            // The secondary-only recognizer owns the complete click.
+            guard event?.buttonMask.contains(.secondary) != true else { return true }
             if !isFirstResponder { becomeFirstResponder() }
-            pointerButton = event?.buttonMask.contains(.secondary) == true ? 2 : 1
+            pointerButton = 1
         }
+        guard let button = pointerButton else { return true }
         let input = HardwareInput.Pointer(
-            phase: phase, x: point.x, y: point.y, button: pointerButton ?? 1,
+            phase: phase, x: point.x, y: point.y, button: button,
             clicks: min(max(touch.tapCount, 1), 3),
-            mod: keyboardMapping.modifiers(UInt(event?.modifierFlags.rawValue ?? 0)))
+            mod: keyboardMapping.modifiers(UInt(event?.modifierFlags.rawValue ?? 0) & HardwareInput.modifierMask))
         hardwareReceiver?.sendHardwarePointer(input)
         if phase == .ended || phase == .cancelled { pointerButton = nil }
         return true
     }
 
+    @objc private func secondaryClicked(_ gesture: UITapGestureRecognizer) {
+        guard gesture.state == .ended, canForward, !usesRelativePointer,
+              let point = normalizeHardwarePoint?(gesture.location(in: self)) else { return }
+        let modifiers = keyboardMapping.modifiers(UInt(gesture.modifierFlags.rawValue) & HardwareInput.modifierMask)
+        hardwareReceiver?.sendHardwarePointer(.init(
+            phase: .began, x: point.x, y: point.y, button: 2, clicks: 1, mod: modifiers))
+        hardwareReceiver?.sendHardwarePointer(.init(
+            phase: .ended, x: point.x, y: point.y, button: 2, clicks: 1, mod: modifiers))
+    }
+
     @objc private func hovered(_ gesture: UIHoverGestureRecognizer) {
         guard canForward else { return }
-        if hardwareReceiver?.macSupportsRelativePointer == true {
+        if usesRelativePointer {
             guard mice.isEmpty else { return }
             let point = gesture.location(in: self)
             if gesture.state == .changed, let previous = lastHoverPoint {
                 hardwareReceiver?.sendRelativePointer(.init(
                     phase: .moved, dx: Double(point.x - previous.x), dy: Double(point.y - previous.y),
-                    button: pointerButton ?? 1, clicks: 1, mod: keyboardMapping.modifiers(UInt(gesture.modifierFlags.rawValue))))
+                    button: pointerButton ?? 1, clicks: 1, mod: keyboardMapping.modifiers(UInt(gesture.modifierFlags.rawValue) & HardwareInput.modifierMask)))
             }
             lastHoverPoint = gesture.state == .ended || gesture.state == .cancelled ? nil : point
             return
@@ -325,7 +354,7 @@ class HardwareInputCaptureView: UIView, UIPointerInteractionDelegate {
               let point = normalizeHardwarePoint?(gesture.location(in: self)) else { return }
         hardwareReceiver?.sendHardwarePointer(.init(
             phase: .moved, x: point.x, y: point.y, button: pointerButton ?? 1,
-            clicks: 1, mod: keyboardMapping.modifiers(UInt(gesture.modifierFlags.rawValue))))
+            clicks: 1, mod: keyboardMapping.modifiers(UInt(gesture.modifierFlags.rawValue) & HardwareInput.modifierMask)))
     }
 
     @objc private func scrolled(_ gesture: UIPanGestureRecognizer) {
@@ -339,11 +368,11 @@ class HardwareInputCaptureView: UIView, UIPointerInteractionDelegate {
         default: return
         }
         if phase == .began {
-            if hardwareReceiver?.macSupportsRelativePointer != true,
+            if !usesRelativePointer,
                let point = normalizeHardwarePoint?(gesture.location(in: self)) {
                 hardwareReceiver?.sendHardwarePointer(.init(
                     phase: .moved, x: point.x, y: point.y, button: 1,
-                    clicks: 1, mod: keyboardMapping.modifiers(UInt(gesture.modifierFlags.rawValue))))
+                    clicks: 1, mod: keyboardMapping.modifiers(UInt(gesture.modifierFlags.rawValue) & HardwareInput.modifierMask)))
             }
         }
         let translation = gesture.translation(in: self)
@@ -352,7 +381,7 @@ class HardwareInputCaptureView: UIView, UIPointerInteractionDelegate {
             translation: .init(dx: Double(translation.x), dy: Double(translation.y)),
             speed: savedSpeed("trackpadScrollSpeed", default: TrackpadTuning.defaultScrollSpeed),
             reversed: UserDefaults.standard.bool(forKey: "trackpadReverseScroll"),
-            modifiers: keyboardMapping.modifiers(UInt(gesture.modifierFlags.rawValue))) else { return }
+            modifiers: keyboardMapping.modifiers(UInt(gesture.modifierFlags.rawValue) & HardwareInput.modifierMask)) else { return }
         hardwareReceiver?.sendPreciseScroll(input)
 
     }
@@ -376,7 +405,7 @@ class HardwareInputCaptureView: UIView, UIPointerInteractionDelegate {
 
     private func bindRelativeMice() {
         unbindMice()
-        guard inputEnabled, hardwareReceiver?.macSupportsRelativePointer == true else { return }
+        guard inputEnabled, usesRelativePointer else { return }
         relativePeerBound = true
         mice = GCMouse.mice()
         updatePointerLock()
@@ -385,7 +414,7 @@ class HardwareInputCaptureView: UIView, UIPointerInteractionDelegate {
             mouse.handlerQueue = .main
             guard let input = mouse.mouseInput else { continue }
             input.mouseMovedHandler = { [weak self] _, x, y in
-                guard let self, self.canForward else { return }
+                guard let self, self.canForward, self.usesRelativePointer else { return }
                 guard let delta = TrackpadTuning.pointer(x: Double(x), y: Double(y),
                     speed: self.savedSpeed("trackpadPointerSpeed", default: TrackpadTuning.defaultPointerSpeed)) else { return }
                 self.movementSinceClick += hypot(delta.dx, delta.dy)
@@ -395,7 +424,7 @@ class HardwareInputCaptureView: UIView, UIPointerInteractionDelegate {
             }
             for (number, button) in [(1, input.leftButton), (2, input.rightButton), (3, input.middleButton)] {
                 button?.pressedChangedHandler = { [weak self] _, _, down in
-                    guard let self, self.canForward else { return }
+                    guard let self, self.canForward, self.usesRelativePointer else { return }
                     let now = ProcessInfo.processInfo.systemUptime
                     if down {
                         let repeated = now - (self.clickTime[number] ?? 0) < 0.5 && self.movementSinceClick < 4

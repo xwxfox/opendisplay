@@ -9,12 +9,14 @@ legacy peers continue to use video, touch, scroll and Pencil as before.
 
 | New receiver → sender message | Fields | Meaning |
 | --- | --- | --- |
-| `key` | `code` (integer HID Keyboard/Keypad usage), `down` (Boolean), `mod` (unsigned modifier mask) | Physical key down/up; the Mac owns layout, IME and repeat. |
-| `pointer` | `phase` (`began`, `moved`, `ended`, `cancelled`), `x`, `y`, `button`, `clicks`, `mod` | Normalized pointer move, button or drag. Buttons: 1 primary, 2 secondary, 3 middle. Click count: 1–3. |
+| `key` (pv 4) | `code` (integer HID Keyboard/Keypad usage), `down` (Boolean), `mod` (unsigned modifier mask) | Physical key down/up; the Mac owns layout, IME and repeat. |
+| `pointer` (pv 4) | `phase` (`began`, `moved`, `ended`, `cancelled`), `x`, `y`, `button`, `clicks`, `mod` | Normalized pointer move, button or drag. Buttons: 1 primary, 2 secondary, 3 middle. Click count: 1–3. |
 | `pointerRelative` (pv 5) | `phase`, `dx`, `dy`, `button`, `clicks`, `mod` | Relative desktop-point motion and buttons at the current Mac cursor; gated on both peers having pv >= 5. |
 | `trackpadScroll` (pv 6) | `dx`, `dy` (desktop points), `mod`, `phase` (`began`, `changed`, `ended`, `cancelled`) | Continuous trackpad scrolling independent of the capture raster. Ends/cancels carry zero deltas. |
-| `pointerScroll` | `dx`, `dy`, `mod` | Natural-scroll deltas in the same video-pixel units as legacy `scroll`. |
-| `inputReset` | none | Release this session's owned keys and pointer buttons. Idempotent. |
+| `pointerScroll` (pv 4) | `dx`, `dy`, `mod` | Natural-scroll deltas in the same video-pixel units as legacy `scroll`. |
+| `pencilButton` (pv 4) | `button` (`tap` or `squeeze`), `down`, optional `x`, `y`, `rotation` | Pencil side button through the tablet's stylus buttons or an app shortcut. |
+| `gesture` (pv 4) | `gesture` (`zoom`, `rotate` or `smartZoom`), `phase`, `value`, `x`, `y` | Recognized multi-touch or trackpad transform. |
+| `inputReset` (pv 4) | none | Release this session's owned keys and pointer buttons. Idempotent. |
 
 Modifier mask bits 16–21 represent Caps Lock, Shift, Control, Option, Command,
 and Numeric Pad respectively, matching UIKit/AppKit's published masks. Other

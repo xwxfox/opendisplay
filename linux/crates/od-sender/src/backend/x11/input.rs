@@ -182,7 +182,10 @@ impl XTestInput {
                     }
                 }
             };
-            let mut hardware = Hardware::open(Some(map_for(mapper.rect)));
+            let mut hardware = Hardware::open(
+                Some(map_for(mapper.rect)),
+                mapper.rect.w as f64 / mapper.rect.h.max(1) as f64,
+            );
             let send = |c: Call| {
                 let r = match c {
                     Call::Motion(x, y) => conn.xtest_fake_input(
@@ -275,10 +278,12 @@ impl XTestInput {
                     pen = None;
                 }
                 flush(&mut calls);
+                hardware.flush_touch();
                 let _ = conn.flush();
             }
             mapper.release().into_iter().for_each(&send);
             hardware.reset();
+            hardware.flush_touch();
             let _ = conn.flush();
             debug!("x11 input thread done");
         })?;

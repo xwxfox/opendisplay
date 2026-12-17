@@ -22,7 +22,24 @@ ours. Coordinate with those PRs before proposing another upstream PR.
 - macOS owns key repeat, using its configured repeat delay and interval.
 - Trackpad motion uses public GCMouse raw deltas and UIViewController pointer lock
   on pv 5 peers, so the Mac cursor can cross monitors. GCMouse owns motion/buttons
-  while UIKit exclusively owns scrolling. Finger and Pencil paths stay intact.
+  while UIKit exclusively owns scrolling.
+- If Apple Pencil hover stops while trackpad input is active, turn off
+  **Lock trackpad pointer** in the iPad's Input settings. The trackpad follows
+  the iPad pointer position, and keyboard, clicks and scrolling still forward.
+- On the Linux Wayland sender, trackpad scrolling uses continuous pointer
+  axes. Pinch and rotation use virtual touchscreen contacts. Krita 6.0.5
+  handles Linux scroll through its wheel bindings, so continuous scrolling
+  may not pan the canvas. Its touchscreen gesture bindings apply to the
+  emulated pinch and rotation.
+- `OD_WAYLAND_TOUCH=direct` on the Linux Wayland sender routes ordinary
+  single-finger touch and two-finger pan through the `OpenDisplay Touch`
+  virtual touchscreen instead of the virtual pointer, for touch-aware apps
+  such as SubCraft. Button-carrying touches stay on the virtual pointer.
+  The default is the virtual pointer.
+- Hardware keyboard and pointer input, pointer scroll, Pencil buttons and
+  gestures require a peer advertising protocol 4; relative pointers require
+  protocol 5 and precise scrolling protocol 6. Older peers keep the legacy
+  video, touch, scroll and Pencil behavior.
 - The iPad settings offer a keyboard/trackpad toggle. Input is enabled only
   while the video view is visible, the app is active, and no settings,
   onboarding or update sheet owns focus.

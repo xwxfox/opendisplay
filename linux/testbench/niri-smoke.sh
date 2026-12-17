@@ -136,4 +136,32 @@ else
   echo "--- OD_RECEIVER not set: skipping the streaming and crash steps"
 fi
 
+if [ -w /dev/uinput ]; then
+  echo "--- pen device"
+  "$sender" dev pen --hold 2 > "$logdir/pen.log" 2>&1 &
+  pen_pid=$!
+  pen_sysfs=
+  for _ in $(seq 50); do
+    event="$(sed -n 's/.*pen device at \/dev\/input\/\(event[0-9][0-9]*\);.*/\1/p' "$logdir/pen.log" | head -n 1)"
+    if [ -n "$event" ] && grep -qsx "OpenDisplay Pen" "/sys/class/input/$event/device/name"; then
+      pen_sysfs="$(readlink -f "/sys/class/input/$event/device")"
+      break
+    fi
+    sleep 0.1
+  done
+  wait "$pen_pid" || { cat "$logdir/pen.log"; echo "dev pen failed"; exit 1; }
+  [ -n "$pen_sysfs" ] || { cat "$logdir/pen.log"; echo "the pen device never appeared"; exit 1; }
+  for _ in $(seq 20); do
+    [ -d "$pen_sysfs" ] || break
+    sleep 0.05
+  done
+  if [ -d "$pen_sysfs" ]; then
+    echo "the pen device outlived its sender"
+    exit 1
+  fi
+  echo "pen device appeared and was removed"
+else
+  echo "--- /dev/uinput is not writable: skipping the pen device check"
+fi
+
 echo "niri smoke passed"

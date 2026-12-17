@@ -350,20 +350,28 @@ impl SenderSession {
             ControlMessage::Touch(t) => out.push(SenderAction::Touch(t)),
             ControlMessage::Scroll(s) => out.push(SenderAction::Scroll(s)),
             ControlMessage::Pencil(p) => out.push(SenderAction::Pencil(p)),
-            ControlMessage::PencilButton(p) => out.push(SenderAction::PencilButton(p)),
-            ControlMessage::Gesture(g) => out.push(SenderAction::Gesture(g)),
+            ControlMessage::PencilButton(p) => {
+                if self.receiver_pv >= 4 {
+                    out.push(SenderAction::PencilButton(p));
+                }
+            }
+            ControlMessage::Gesture(g) => {
+                if self.receiver_pv >= 4 {
+                    out.push(SenderAction::Gesture(g));
+                }
+            }
             ControlMessage::Key(k) => {
-                if self.receiver_pv >= 6 {
+                if self.receiver_pv >= 4 {
                     out.push(SenderAction::Key(k));
                 }
             }
             ControlMessage::Pointer(p) => {
-                if self.receiver_pv >= 6 {
+                if self.receiver_pv >= 4 {
                     out.push(SenderAction::Pointer(p));
                 }
             }
             ControlMessage::RelativePointer(p) => {
-                if self.receiver_pv >= 6 {
+                if self.receiver_pv >= 5 {
                     out.push(SenderAction::RelativePointer(p));
                 }
             }
@@ -373,7 +381,7 @@ impl SenderSession {
                 }
             }
             ControlMessage::HardwareScroll(s) => {
-                if self.receiver_pv >= 6 {
+                if self.receiver_pv >= 4 {
                     out.push(SenderAction::HardwareScroll(s));
                 }
             }
@@ -419,6 +427,127 @@ impl SenderSession {
     fn warn_once(&mut self, msg: String, out: &mut Vec<SenderAction>) {
         if let Some(msg) = self.warned.first(msg) {
             out.push(SenderAction::Warn(msg));
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use opendisplay_proto::control::{
+        GestureEvent, HardwareKey, HardwarePointer, HardwareScroll, PencilButton, PreciseScroll,
+        RelativePointer, TouchPhase,
+    };
+
+    fn session_at(pv: u32) -> (SenderSession, Now) {
+        let now = Now::new(Duration::from_secs(1), 1.0);
+        let mut session = SenderSession::new(SenderConfig {
+            use_cursor_udp: false,
+            ..SenderConfig::default()
+        });
+        session.handle(now, SenderEvent::Connected);
+        let hello = format!(r#"{{"type":"hello","pv":{pv}}}"#);
+        let mut out = Vec::new();
+        session.on_control(now, hello.as_bytes(), &mut out);
+        (session, now)
+    }
+
+    fn forward(session: &mut SenderSession, now: Now, message: ControlMessage) -> Vec<SenderAction> {
+        let payload = message.to_payload().unwrap();
+        let mut out = Vec::new();
+        session.on_control(now, &payload, &mut out);
+        out
+    }
+
+    fn messages() -> Vec<(ControlMessage, u32)> {
+        vec![
+            (
+                ControlMessage::Key(HardwareKey { code: 4, down: true, modifiers: 0 }),
+                4,
+            ),
+            (
+                ControlMessage::Pointer(HardwarePointer {
+                    phase: "moved".into(),
+                    x: 0.5,
+                    y: 0.5,
+                    button: 1,
+                    clicks: 1,
+                    modifiers: 0,
+                }),
+                4,
+            ),
+            (
+                ControlMessage::HardwareScroll(HardwareScroll { dx: 1.0, dy: 2.0, modifiers: 0 }),
+                4,
+            ),
+            (
+                ControlMessage::PencilButton(PencilButton {
+                    button: "tap".into(),
+                    down: true,
+                    x: None,
+                    y: None,
+                    rotation: None,
+                }),
+                4,
+            ),
+            (
+                ControlMessage::Gesture(GestureEvent {
+                    gesture: "zoom".into(),
+                    phase: "changed".into(),
+                    value: 0.1,
+                    x: 0.5,
+                    y: 0.5,
+                }),
+                4,
+            ),
+            (
+                ControlMessage::RelativePointer(RelativePointer {
+                    phase: "moved".into(),
+                    dx: 1.0,
+                    dy: 2.0,
+                    button: 1,
+                    clicks: 1,
+                    modifiers: 0,
+                }),
+                5,
+            ),
+            (
+                ControlMessage::PreciseScroll(PreciseScroll {
+                    dx: 1.0,
+                    dy: 2.0,
+                    modifiers: 0,
+                    phase: "changed".into(),
+                }),
+                6,
+            ),
+        ]
+    }
+
+    #[test]
+    fn hardware_messages_follow_the_pv_tier_gates() {
+        for pv in 1..=6 {
+            let (mut session, now) = session_at(pv);
+            for (message, tier) in messages() {
+                let out = forward(&mut session, now, message.clone());
+                assert_eq!(
+                    out.is_empty(),
+                    pv < tier,
+                    "pv {pv} received {message:?}: {out:?}"
+                );
+            }
+            // Legacy messages still work below every hardware tier.
+            let touch = forward(
+                &mut session,
+                now,
+                ControlMessage::Touch(Touch {
+                    phase: TouchPhase::Began,
+                    x: 0.5,
+                    y: 0.5,
+                    button: None,
+                    t: None,
+                }),
+            );
+            assert!(matches!(touch.as_slice(), [SenderAction::Touch(_)]), "pv {pv}: {touch:?}");
         }
     }
 }

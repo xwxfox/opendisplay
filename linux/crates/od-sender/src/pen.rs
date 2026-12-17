@@ -634,15 +634,24 @@ impl Pen {
     }
 
     pub fn pencil(&mut self, p: &Pencil) -> io::Result<()> {
-        self.device.emit(&self.state.pencil(p))
+        let changes = self.state.pencil(p);
+        debug!(
+            "INJECT pen phase={:?} x={:.4} y={:.4} p={:.4} az={:.3} alt={:.3} rot={:.3} -> {:?}",
+            p.phase, p.x, p.y, p.pressure, p.azimuth, p.altitude, p.rotation, changes
+        );
+        self.device.emit(&changes)
     }
 
     pub fn pencil_button(&mut self, p: &PencilButton) -> io::Result<()> {
-        self.device.emit(&self.state.pencil_button(p))
+        let changes = self.state.pencil_button(p);
+        debug!("INJECT penButton {p:?} -> {changes:?}");
+        self.device.emit(&changes)
     }
 
     pub fn proximity(&mut self, p: &Proximity) -> io::Result<()> {
-        self.device.emit(&self.state.proximity(p))
+        let changes = self.state.proximity(p);
+        debug!("INJECT proximity {p:?} -> {changes:?}");
+        self.device.emit(&changes)
     }
 }
 
@@ -762,6 +771,8 @@ mod tests {
         assert_eq!(pressed(&down, Button::Touch), Some(true));
         assert_eq!(at(&down, Axis::Pressure), Some(39_321));
         assert_eq!(at(&down, Axis::Distance), Some(0));
+
+        assert!(st.proximity(&Proximity { entering: true, x: 0.3, y: 0.4 }).is_empty());
 
         let moved = st.pencil(&pencil(PencilPhase::Move, 0.5, 0.5, 0.8));
         assert_eq!(pressed(&moved, Button::Touch), None);
