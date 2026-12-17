@@ -898,7 +898,13 @@ fn smoke_capture(
         }
     }
     if move_pointer {
-        input.scroll(&Scroll { dx: 0.0, dy: 40.0, phase: None, x: None, y: None });
+        input.scroll(&Scroll {
+            dx: 0.0,
+            dy: 40.0,
+            phase: None,
+            x: None,
+            y: None,
+        });
     }
     Ok(())
 }

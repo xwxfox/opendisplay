@@ -158,7 +158,9 @@ fn handshake_hello_welcome_keyframe() {
     assert!(h.tx.needs_idr() && h.tx.ready_for_video());
     assert_eq!(h.tx.receiver_pv(), opendisplay_proto::version::PV);
     // Receiver sees the sender's current protocol version and min 1.
-    assert!(matches!(&r2[..], [ReceiverAction::Welcome(w)] if w.pv == opendisplay_proto::version::PV && w.min == 1));
+    assert!(
+        matches!(&r2[..], [ReceiverAction::Welcome(w)] if w.pv == opendisplay_proto::version::PV && w.min == 1)
+    );
     assert_eq!(h.rx.sender_pv(), opendisplay_proto::version::PV);
 }
 

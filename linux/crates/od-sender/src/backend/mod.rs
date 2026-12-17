@@ -454,6 +454,9 @@ pub trait InputSink: Send {
     fn reset_input(&mut self) {}
     /// The pen entered or left the tablet's range (§6.1 pv 3).
     fn proximity(&mut self, _p: &Proximity) {}
+    /// The compositor's pointer moved on this display (normalized). Remote
+    /// relative input uses it as the starting point for absolute motion.
+    fn cursor_moved(&mut self, _x: f64, _y: f64) {}
 }
 
 #[cfg(test)]

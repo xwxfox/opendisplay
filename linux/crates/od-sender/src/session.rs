@@ -1113,6 +1113,11 @@ async fn session<S: AsyncRead + AsyncWrite + Unpin>(
                 },
                 Some(ev) = cursor_rx.recv() => {
                     let Some(a) = active.as_mut() else { continue };
+                    if let CursorEvent::Moved { x, y } = &ev {
+                        if let Some(i) = a.input.as_mut() {
+                            i.cursor_moved(*x, *y);
+                        }
+                    }
                     let (next, action) = cursor_step(a.cursor, &ev);
                     a.cursor = next;
                     let mut out = Vec::new();

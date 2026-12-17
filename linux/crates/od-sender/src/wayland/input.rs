@@ -15,8 +15,8 @@ use opendisplay_proto::control::{
 };
 use tracing::{debug, warn};
 
-use crate::backend::{DisplayInfo, InputSink, LayoutRect};
 use crate::backend::niri::ipc::{NiriGestureClient, PointerGesturePhase};
+use crate::backend::{DisplayInfo, InputSink, LayoutRect};
 use crate::bounded::{BoundedThread, DROP_JOIN};
 use crate::hardware::Hardware;
 use crate::pen;
@@ -68,8 +68,15 @@ impl PalmRejection {
 
 #[derive(Debug, PartialEq)]
 enum PinchAction {
-    Commit { center: Option<(f64, f64)>, scale: f64, rotation: f64 },
-    Update { scale: f64, rotation: f64 },
+    Commit {
+        center: Option<(f64, f64)>,
+        scale: f64,
+        rotation: f64,
+    },
+    Update {
+        scale: f64,
+        rotation: f64,
+    },
     Finish(PointerGesturePhase),
 }
 
@@ -86,8 +93,13 @@ struct PinchSession {
 impl Default for PinchSession {
     fn default() -> Self {
         Self {
-            zoom_active: false, rotate_active: false, committed: false, cancelled: false,
-            scale: 1.0, accum_rotation: 0.0, pending_center: None,
+            zoom_active: false,
+            rotate_active: false,
+            committed: false,
+            cancelled: false,
+            scale: 1.0,
+            accum_rotation: 0.0,
+            pending_center: None,
         }
     }
 }
@@ -99,7 +111,11 @@ impl PinchSession {
             "rotate" => false,
             _ => return None,
         };
-        let active = if zoom { &mut self.zoom_active } else { &mut self.rotate_active };
+        let active = if zoom {
+            &mut self.zoom_active
+        } else {
+            &mut self.rotate_active
+        };
         match event.phase.as_str() {
             "began" => {
                 *active = true;
@@ -113,7 +129,11 @@ impl PinchSession {
                 return if self.zoom_active || self.rotate_active {
                     None
                 } else {
-                    self.finish(if self.cancelled { PointerGesturePhase::Cancel } else { PointerGesturePhase::End })
+                    self.finish(if self.cancelled {
+                        PointerGesturePhase::Cancel
+                    } else {
+                        PointerGesturePhase::End
+                    })
                 };
             }
             _ => return None,
@@ -124,11 +144,15 @@ impl PinchSession {
             self.accum_rotation += event.value;
         }
         if self.committed {
-            Some(PinchAction::Update { scale: self.scale, rotation: std::mem::take(&mut self.accum_rotation) })
+            Some(PinchAction::Update {
+                scale: self.scale,
+                rotation: std::mem::take(&mut self.accum_rotation),
+            })
         } else if self.scale.ln().abs() >= 0.04 || self.accum_rotation.abs() >= 4.0 {
             self.committed = true;
             Some(PinchAction::Commit {
-                center: self.pending_center.take(), scale: self.scale,
+                center: self.pending_center.take(),
+                scale: self.scale,
                 rotation: std::mem::take(&mut self.accum_rotation),
             })
         } else {
@@ -141,12 +165,16 @@ impl PinchSession {
     }
 
     fn finish(&mut self, phase: PointerGesturePhase) -> Option<PinchAction> {
-        std::mem::take(self).committed.then_some(PinchAction::Finish(phase))
+        std::mem::take(self)
+            .committed
+            .then_some(PinchAction::Finish(phase))
     }
 }
 
 fn stop_finger_scroll(
-    pointer: &zwlr_virtual_pointer_v1::ZwlrVirtualPointerV1, time: u32, active: &mut bool,
+    pointer: &zwlr_virtual_pointer_v1::ZwlrVirtualPointerV1,
+    time: u32,
+    active: &mut bool,
 ) {
     if std::mem::take(active) {
         pointer.axis_source(wl_pointer::AxisSource::Finger);
@@ -304,7 +332,12 @@ impl InputInjector {
             }
         })?;
         ready_rx.recv().context("input thread died")??;
-        Ok(InputInjector { tx, cursor_hint, cursor_hint_pending, thread })
+        Ok(InputInjector {
+            tx,
+            cursor_hint,
+            cursor_hint_pending,
+            thread,
+        })
     }
 
     fn send(&self, cmd: InputCmd) {
@@ -462,7 +495,11 @@ fn injector_thread(
         std::env::var_os("NIRI_SOCKET")
             .and_then(|socket| NiriGestureClient::connect_if_supported(socket.into()))
     };
-    tracing::info!(native_pinch = gestures.is_some(), direct_touch, "Wayland gesture routing");
+    tracing::info!(
+        native_pinch = gestures.is_some(),
+        direct_touch,
+        "Wayland gesture routing"
+    );
     debug!(
         "INPUT start output={output_name} {w}x{h} scale={scale} manager_v={} pointer=bound-output keyboard={} mouse={} touch={} pen={} aspect={aspect:.3}",
         st.manager_version,
@@ -516,187 +553,237 @@ fn injector_thread(
             }
         }
         while let Some(cmd) = queued.pop_front() {
-        let now = Instant::now();
-        if palm.blocks(now) && matches!(&cmd, InputCmd::Touch(_) | InputCmd::Scroll(_) | InputCmd::Gesture(_)) {
-            continue;
-        }
-        if (pen.is_some() || test_pen) && palm.observe(&cmd, now) {
-            cancel_pinch(&mut gestures, &mut pinch);
-            stop_finger_scroll(&pointer, time(start), &mut finger_scroll_active);
-            ignore_scroll_tail = true;
-            hardware.stop_touch();
-            if let Some(button) = finger_button.take() {
-                pointer.button(time(start), button, wl_pointer::ButtonState::Released);
-                pointer.frame();
+            let now = Instant::now();
+            if palm.blocks(now)
+                && matches!(
+                    &cmd,
+                    InputCmd::Touch(_) | InputCmd::Scroll(_) | InputCmd::Gesture(_)
+                )
+            {
+                continue;
             }
-            conn.flush()?;
-        }
-        match cmd {
-            InputCmd::Stop => break 'commands,
-            InputCmd::Move { x, y } => {
-                last_remote_move = Instant::now();
-                virtual_cursor = (x.clamp(0.0, 1.0), y.clamp(0.0, 1.0));
-                let (ax, ay) = to_abs(x, y);
-                pointer.motion_absolute(time(start), ax, ay, xe, ye);
-                pointer.frame();
-                debug!("INJECT move norm=({x:.4},{y:.4}) -> abs=({ax},{ay})");
-            }
-            InputCmd::CursorHint => {
-                cursor_hint_pending.store(false, Ordering::Release);
-                if let Ok((x, y)) = cursor_hints.recv_timeout(Duration::ZERO) {
-                    // Only resync while remote input is idle. During motion the
-                    // cursor capture echoes positions one or more steps behind,
-                    // and applying those would pull the local cursor backwards.
-                    if last_remote_move.elapsed() >= Duration::from_millis(150) {
-                        let (x, y) = (x.clamp(0.0, 1.0), y.clamp(0.0, 1.0));
-                        let error = (x - virtual_cursor.0).abs().max((y - virtual_cursor.1).abs());
-                        if error > 0.02 {
-                            debug!(
-                                "INJECT cursor hint ({x:.4},{y:.4}) corrects ({:.4},{:.4})",
-                                virtual_cursor.0, virtual_cursor.1
-                            );
-                        }
-                        virtual_cursor = (x, y);
-                    }
+            if (pen.is_some() || test_pen) && palm.observe(&cmd, now) {
+                cancel_pinch(&mut gestures, &mut pinch);
+                stop_finger_scroll(&pointer, time(start), &mut finger_scroll_active);
+                ignore_scroll_tail = true;
+                hardware.stop_touch();
+                if let Some(button) = finger_button.take() {
+                    pointer.button(time(start), button, wl_pointer::ButtonState::Released);
+                    pointer.frame();
                 }
+                conn.flush()?;
             }
-            InputCmd::Pencil(p) => {
-                if let Some(pn) = pen.as_mut() {
-                    if let Err(e) = pn.pencil(&p) {
-                        warn!("pen: {e}; dropping the virtual pen");
-                        pen = None;
-                        palm = PalmRejection::default();
-                    }
-                }
-            }
-            InputCmd::PencilButton(p) => {
-                if let Some(pn) = pen.as_mut() {
-                    if let Err(e) = pn.pencil_button(&p) {
-                        warn!("pen: {e}; dropping the virtual pen");
-                        pen = None;
-                    }
-                }
-            }
-            InputCmd::Gesture(g) => {
-                if let Some(client) = &mut gestures {
-                    let result = match pinch.event(&g) {
-                        Some(PinchAction::Commit { center, scale, rotation }) => {
-                            stop_finger_scroll(&pointer, time(start), &mut finger_scroll_active);
-                            ignore_scroll_tail = true;
-                            if let Some((x, y)) = center {
-                                virtual_cursor = (x.clamp(0., 1.), y.clamp(0., 1.));
-                                last_remote_move = now;
-                                let (ax, ay) = to_abs(x, y);
-                                pointer.motion_absolute(time(start), ax, ay, xe, ye);
-                                pointer.frame();
-                            }
-                            // The separate IPC connection must not overtake the pointer move.
-                            queue.roundtrip(&mut st)?;
-                            client.send_pinch(PointerGesturePhase::Begin, 2, 0., 0., 1., 0.)
-                                .and_then(|()| client.send_pinch(PointerGesturePhase::Update, 2, 0., 0., scale, rotation))
-                        }
-                        Some(PinchAction::Update { scale, rotation }) => {
-                            client.send_pinch(PointerGesturePhase::Update, 2, 0., 0., scale, rotation)
-                        }
-                        Some(PinchAction::Finish(phase)) => client.send_pinch(phase, 2, 0., 0., 1., 0.),
-                        None => Ok(()),
-                    };
-                    if let Err(e) = result {
-                        warn!("niri pinch IPC failed: {e:#}; falling back to touchscreen gestures");
-                        cancel_pinch(&mut gestures, &mut pinch);
-                        gestures = None;
-                    }
-                } else {
-                    hardware.gesture(&g);
-                }
-            }
-            InputCmd::Key(k) => hardware.key(&k),
-            InputCmd::Pointer(p) => {
-                last_remote_move = Instant::now();
-                virtual_cursor = (p.x.clamp(0.0, 1.0), p.y.clamp(0.0, 1.0));
-                let (ax, ay) = to_abs(p.x, p.y);
-                pointer.motion_absolute(time(start), ax, ay, xe, ye);
-                pointer.frame();
-                debug!(
-                    "INJECT pointer phase={} norm=({:.4},{:.4}) -> abs=({ax},{ay}) button={}",
-                    p.phase, p.x, p.y, p.button
-                );
-                match p.phase.as_str() {
-                    "began" if pressed.is_none() && finger_button.is_none() => {
-                        let button = match p.button {
-                            2 => BTN_RIGHT,
-                            3 => BTN_MIDDLE,
-                            _ => BTN_LEFT,
-                        };
-                        pointer.button(time(start), button, wl_pointer::ButtonState::Pressed);
-                        pointer.frame();
-                        pressed = Some(button);
-                        debug!("INJECT pointer button {button:#x} down");
-                    }
-                    "ended" | "cancelled" => {
-                        if let Some(button) = pressed.take() {
-                            pointer.button(time(start), button, wl_pointer::ButtonState::Released);
-                            pointer.frame();
-                            debug!("INJECT pointer button {button:#x} up");
-                        }
-                    }
-                    _ => {}
-                }
-            }
-            InputCmd::RelativePointer(p) => {
-                // A trackpad drives the virtual pointer on the iPad output.
-                // This avoids the host cursor being stranded on a physical
-                // monitor where a relative device would otherwise move it.
-                let before = virtual_cursor;
-                let moved = p.dx != 0.0 || p.dy != 0.0;
-                if moved {
+            match cmd {
+                InputCmd::Stop => break 'commands,
+                InputCmd::Move { x, y } => {
                     last_remote_move = Instant::now();
-                    virtual_cursor.0 = (virtual_cursor.0 + p.dx / logical_w).clamp(0.0, 1.0);
-                    virtual_cursor.1 = (virtual_cursor.1 + p.dy / logical_h).clamp(0.0, 1.0);
-                    let (ax, ay) = to_abs(virtual_cursor.0, virtual_cursor.1);
+                    virtual_cursor = (x.clamp(0.0, 1.0), y.clamp(0.0, 1.0));
+                    let (ax, ay) = to_abs(x, y);
+                    pointer.motion_absolute(time(start), ax, ay, xe, ye);
+                    pointer.frame();
+                    debug!("INJECT move norm=({x:.4},{y:.4}) -> abs=({ax},{ay})");
+                }
+                InputCmd::CursorHint => {
+                    cursor_hint_pending.store(false, Ordering::Release);
+                    if let Ok((x, y)) = cursor_hints.recv_timeout(Duration::ZERO) {
+                        // Only resync while remote input is idle. During motion the
+                        // cursor capture echoes positions one or more steps behind,
+                        // and applying those would pull the local cursor backwards.
+                        if last_remote_move.elapsed() >= Duration::from_millis(150) {
+                            let (x, y) = (x.clamp(0.0, 1.0), y.clamp(0.0, 1.0));
+                            let error = (x - virtual_cursor.0)
+                                .abs()
+                                .max((y - virtual_cursor.1).abs());
+                            if error > 0.02 {
+                                debug!(
+                                    "INJECT cursor hint ({x:.4},{y:.4}) corrects ({:.4},{:.4})",
+                                    virtual_cursor.0, virtual_cursor.1
+                                );
+                            }
+                            virtual_cursor = (x, y);
+                        }
+                    }
+                }
+                InputCmd::Pencil(p) => {
+                    if let Some(pn) = pen.as_mut() {
+                        if let Err(e) = pn.pencil(&p) {
+                            warn!("pen: {e}; dropping the virtual pen");
+                            pen = None;
+                            palm = PalmRejection::default();
+                        }
+                    }
+                }
+                InputCmd::PencilButton(p) => {
+                    if let Some(pn) = pen.as_mut() {
+                        if let Err(e) = pn.pencil_button(&p) {
+                            warn!("pen: {e}; dropping the virtual pen");
+                            pen = None;
+                        }
+                    }
+                }
+                InputCmd::Gesture(g) => {
+                    if let Some(client) = &mut gestures {
+                        let result = match pinch.event(&g) {
+                            Some(PinchAction::Commit {
+                                center,
+                                scale,
+                                rotation,
+                            }) => {
+                                stop_finger_scroll(
+                                    &pointer,
+                                    time(start),
+                                    &mut finger_scroll_active,
+                                );
+                                ignore_scroll_tail = true;
+                                if let Some((x, y)) = center {
+                                    virtual_cursor = (x.clamp(0., 1.), y.clamp(0., 1.));
+                                    last_remote_move = now;
+                                    let (ax, ay) = to_abs(x, y);
+                                    pointer.motion_absolute(time(start), ax, ay, xe, ye);
+                                    pointer.frame();
+                                }
+                                // The separate IPC connection must not overtake the pointer move.
+                                queue.roundtrip(&mut st)?;
+                                client
+                                    .send_pinch(PointerGesturePhase::Begin, 2, 0., 0., 1., 0.)
+                                    .and_then(|()| {
+                                        client.send_pinch(
+                                            PointerGesturePhase::Update,
+                                            2,
+                                            0.,
+                                            0.,
+                                            scale,
+                                            rotation,
+                                        )
+                                    })
+                            }
+                            Some(PinchAction::Update { scale, rotation }) => client.send_pinch(
+                                PointerGesturePhase::Update,
+                                2,
+                                0.,
+                                0.,
+                                scale,
+                                rotation,
+                            ),
+                            Some(PinchAction::Finish(phase)) => {
+                                client.send_pinch(phase, 2, 0., 0., 1., 0.)
+                            }
+                            None => Ok(()),
+                        };
+                        if let Err(e) = result {
+                            warn!(
+                                "niri pinch IPC failed: {e:#}; falling back to touchscreen gestures"
+                            );
+                            cancel_pinch(&mut gestures, &mut pinch);
+                            gestures = None;
+                        }
+                    } else {
+                        hardware.gesture(&g);
+                    }
+                }
+                InputCmd::Key(k) => hardware.key(&k),
+                InputCmd::Pointer(p) => {
+                    last_remote_move = Instant::now();
+                    virtual_cursor = (p.x.clamp(0.0, 1.0), p.y.clamp(0.0, 1.0));
+                    let (ax, ay) = to_abs(p.x, p.y);
                     pointer.motion_absolute(time(start), ax, ay, xe, ye);
                     pointer.frame();
                     debug!(
-                        "INJECT relative phase={} dx={:.2} dy={:.2} cursor=({:.4},{:.4})->({:.4},{:.4}) abs=({ax},{ay})",
-                        p.phase, p.dx, p.dy, before.0, before.1, virtual_cursor.0, virtual_cursor.1
+                        "INJECT pointer phase={} norm=({:.4},{:.4}) -> abs=({ax},{ay}) button={}",
+                        p.phase, p.x, p.y, p.button
                     );
-                } else {
-                    debug!(
-                        "INJECT relative phase={} dx=0 dy=0 cursor=({:.4},{:.4}) button={}",
-                        p.phase, virtual_cursor.0, virtual_cursor.1, p.button
-                    );
-                }
-                match p.phase.as_str() {
-                    "began" if trackpad_button.is_none() => {
-                        if moved {
-                            // Keep the pointer at the reported cursor when a
-                            // button event carries no delta.
-                            let (ax, ay) = to_abs(virtual_cursor.0, virtual_cursor.1);
-                            pointer.motion_absolute(time(start), ax, ay, xe, ye);
+                    match p.phase.as_str() {
+                        "began" if pressed.is_none() && finger_button.is_none() => {
+                            let button = match p.button {
+                                2 => BTN_RIGHT,
+                                3 => BTN_MIDDLE,
+                                _ => BTN_LEFT,
+                            };
+                            pointer.button(time(start), button, wl_pointer::ButtonState::Pressed);
                             pointer.frame();
+                            pressed = Some(button);
+                            debug!("INJECT pointer button {button:#x} down");
                         }
-                        let button = match p.button {
-                            2 => BTN_RIGHT,
-                            3 => BTN_MIDDLE,
-                            _ => BTN_LEFT,
-                        };
-                        pointer.button(time(start), button, wl_pointer::ButtonState::Pressed);
+                        "ended" | "cancelled" => {
+                            if let Some(button) = pressed.take() {
+                                pointer.button(
+                                    time(start),
+                                    button,
+                                    wl_pointer::ButtonState::Released,
+                                );
+                                pointer.frame();
+                                debug!("INJECT pointer button {button:#x} up");
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+                InputCmd::RelativePointer(p) => {
+                    // A trackpad drives the virtual pointer on the iPad output.
+                    // This avoids the host cursor being stranded on a physical
+                    // monitor where a relative device would otherwise move it.
+                    let before = virtual_cursor;
+                    let moved = p.dx != 0.0 || p.dy != 0.0;
+                    if moved {
+                        last_remote_move = Instant::now();
+                        virtual_cursor.0 = (virtual_cursor.0 + p.dx / logical_w).clamp(0.0, 1.0);
+                        virtual_cursor.1 = (virtual_cursor.1 + p.dy / logical_h).clamp(0.0, 1.0);
+                        let (ax, ay) = to_abs(virtual_cursor.0, virtual_cursor.1);
+                        pointer.motion_absolute(time(start), ax, ay, xe, ye);
                         pointer.frame();
-                        trackpad_button = Some(button);
-                        debug!("INJECT relative button {button:#x} down at ({:.4},{:.4})", virtual_cursor.0, virtual_cursor.1);
+                        debug!(
+                            "INJECT relative phase={} dx={:.2} dy={:.2} cursor=({:.4},{:.4})->({:.4},{:.4}) abs=({ax},{ay})",
+                            p.phase,
+                            p.dx,
+                            p.dy,
+                            before.0,
+                            before.1,
+                            virtual_cursor.0,
+                            virtual_cursor.1
+                        );
+                    } else {
+                        debug!(
+                            "INJECT relative phase={} dx=0 dy=0 cursor=({:.4},{:.4}) button={}",
+                            p.phase, virtual_cursor.0, virtual_cursor.1, p.button
+                        );
                     }
-                    "ended" | "cancelled" => {
-                        if let Some(button) = trackpad_button.take() {
-                            pointer.button(time(start), button, wl_pointer::ButtonState::Released);
+                    match p.phase.as_str() {
+                        "began" if trackpad_button.is_none() => {
+                            if moved {
+                                // Keep the pointer at the reported cursor when a
+                                // button event carries no delta.
+                                let (ax, ay) = to_abs(virtual_cursor.0, virtual_cursor.1);
+                                pointer.motion_absolute(time(start), ax, ay, xe, ye);
+                                pointer.frame();
+                            }
+                            let button = match p.button {
+                                2 => BTN_RIGHT,
+                                3 => BTN_MIDDLE,
+                                _ => BTN_LEFT,
+                            };
+                            pointer.button(time(start), button, wl_pointer::ButtonState::Pressed);
                             pointer.frame();
-                            debug!("INJECT relative button {button:#x} up");
+                            trackpad_button = Some(button);
+                            debug!(
+                                "INJECT relative button {button:#x} down at ({:.4},{:.4})",
+                                virtual_cursor.0, virtual_cursor.1
+                            );
                         }
+                        "ended" | "cancelled" => {
+                            if let Some(button) = trackpad_button.take() {
+                                pointer.button(
+                                    time(start),
+                                    button,
+                                    wl_pointer::ButtonState::Released,
+                                );
+                                pointer.frame();
+                                debug!("INJECT relative button {button:#x} up");
+                            }
+                        }
+                        _ => {}
                     }
-                    _ => {}
                 }
-            }
-            InputCmd::PreciseScroll(s) => {
-                match s.phase.as_str() {
+                InputCmd::PreciseScroll(s) => match s.phase.as_str() {
                     "ended" | "cancelled" => {
                         pointer.axis_stop(time(start), wl_pointer::Axis::VerticalScroll);
                         pointer.axis_stop(time(start), wl_pointer::Axis::HorizontalScroll);
@@ -717,186 +804,217 @@ fn injector_thread(
                             s.phase, s.dx, s.dy, -s.dx, -s.dy
                         );
                     }
+                },
+                InputCmd::HardwareScroll(s) => {
+                    pointer.axis_source(wl_pointer::AxisSource::Finger);
+                    if s.dy != 0.0 {
+                        pointer.axis(time(start), wl_pointer::Axis::VerticalScroll, -s.dy);
+                    }
+                    if s.dx != 0.0 {
+                        pointer.axis(time(start), wl_pointer::Axis::HorizontalScroll, -s.dx);
+                    }
+                    pointer.frame();
+                    debug!("INJECT pointerScroll dx={:.2} dy={:.2}", s.dx, s.dy);
                 }
-            }
-            InputCmd::HardwareScroll(s) => {
-                pointer.axis_source(wl_pointer::AxisSource::Finger);
-                if s.dy != 0.0 {
-                    pointer.axis(time(start), wl_pointer::Axis::VerticalScroll, -s.dy);
-                }
-                if s.dx != 0.0 {
-                    pointer.axis(time(start), wl_pointer::Axis::HorizontalScroll, -s.dx);
-                }
-                pointer.frame();
-                debug!("INJECT pointerScroll dx={:.2} dy={:.2}", s.dx, s.dy);
-            }
-            InputCmd::Reset => {
-                debug!("INJECT reset");
-                palm = PalmRejection::default();
-                ignore_scroll_tail = false;
-                cancel_pinch(&mut gestures, &mut pinch);
-                stop_finger_scroll(&pointer, time(start), &mut finger_scroll_active);
-                if let Some(pn) = &mut pen {
-                    if let Err(e) = pn.proximity(&Proximity { entering: false, x: 0., y: 0. }) {
-                        warn!("pen reset: {e}; dropping the virtual pen");
-                        pen = None;
+                InputCmd::Reset => {
+                    debug!("INJECT reset");
+                    palm = PalmRejection::default();
+                    ignore_scroll_tail = false;
+                    cancel_pinch(&mut gestures, &mut pinch);
+                    stop_finger_scroll(&pointer, time(start), &mut finger_scroll_active);
+                    if let Some(pn) = &mut pen {
+                        if let Err(e) = pn.proximity(&Proximity {
+                            entering: false,
+                            x: 0.,
+                            y: 0.,
+                        }) {
+                            warn!("pen reset: {e}; dropping the virtual pen");
+                            pen = None;
+                        }
+                    }
+                    if let Some(button) = finger_button.take() {
+                        pointer.button(time(start), button, wl_pointer::ButtonState::Released);
+                        pointer.frame();
+                    }
+                    hardware.reset();
+                    if let Some(button) = pressed.take() {
+                        pointer.button(time(start), button, wl_pointer::ButtonState::Released);
+                        pointer.frame();
+                    }
+                    if let Some(button) = trackpad_button.take() {
+                        pointer.button(time(start), button, wl_pointer::ButtonState::Released);
+                        pointer.frame();
                     }
                 }
-                if let Some(button) = finger_button.take() {
-                    pointer.button(time(start), button, wl_pointer::ButtonState::Released);
-                    pointer.frame();
-                }
-                hardware.reset();
-                if let Some(button) = pressed.take() {
-                    pointer.button(time(start), button, wl_pointer::ButtonState::Released);
-                    pointer.frame();
-                }
-                if let Some(button) = trackpad_button.take() {
-                    pointer.button(time(start), button, wl_pointer::ButtonState::Released);
-                    pointer.frame();
-                }
-            }
-            InputCmd::Proximity(p) => {
-                if let Some(pn) = pen.as_mut() {
-                    if let Err(e) = pn.proximity(&p) {
-                        warn!("pen: {e}; dropping the virtual pen");
-                        pen = None;
-                        palm = PalmRejection::default();
+                InputCmd::Proximity(p) => {
+                    if let Some(pn) = pen.as_mut() {
+                        if let Err(e) = pn.proximity(&p) {
+                            warn!("pen: {e}; dropping the virtual pen");
+                            pen = None;
+                            palm = PalmRejection::default();
+                        }
                     }
                 }
-            }
-            InputCmd::Touch(t) => {
-                if t.phase == TouchPhase::Began {
-                    palm.needs_touch_begin = false;
-                } else if palm.needs_touch_begin {
-                    continue;
-                }
-                if direct_touch && hardware.has_touch() && t.button.is_none() {
-                    // Direct touchscreen mode: the ordinary finger is a real
-                    // touchscreen contact so SubCraft can use it for camera
-                    // navigation. Button-carrying touches (two-finger tap for
-                    // right click) stay on the virtual pointer below.
-                    hardware.touch(&t);
-                } else {
-                    last_remote_move = Instant::now();
-                    virtual_cursor = (t.x.clamp(0.0, 1.0), t.y.clamp(0.0, 1.0));
-                    let (ax, ay) = to_abs(t.x, t.y);
-                    pointer.motion_absolute(time(start), ax, ay, xe, ye);
-                    pointer.frame();
-                    debug!(
-                        "INJECT touch phase={:?} norm=({:.4},{:.4}) -> abs=({ax},{ay}) button={:?}",
-                        t.phase, t.x, t.y, t.button
-                    );
-                    match t.phase {
-                        TouchPhase::Began => {
-                            if finger_button.is_none() && pressed.is_none() {
-                                let button = match t.button.as_deref() {
-                                    Some("right") => BTN_RIGHT,
-                                    Some("middle") => BTN_MIDDLE,
-                                    _ => BTN_LEFT,
-                                };
-                                pointer.button(time(start), button, wl_pointer::ButtonState::Pressed);
-                                pointer.frame();
-                                finger_button = Some(button);
-                                debug!("INJECT touch button {button:#x} down");
+                InputCmd::Touch(t) => {
+                    if t.phase == TouchPhase::Began {
+                        palm.needs_touch_begin = false;
+                    } else if palm.needs_touch_begin {
+                        continue;
+                    }
+                    if direct_touch && hardware.has_touch() && t.button.is_none() {
+                        // Direct touchscreen mode: the ordinary finger is a real
+                        // touchscreen contact so SubCraft can use it for camera
+                        // navigation. Button-carrying touches (two-finger tap for
+                        // right click) stay on the virtual pointer below.
+                        hardware.touch(&t);
+                    } else {
+                        last_remote_move = Instant::now();
+                        virtual_cursor = (t.x.clamp(0.0, 1.0), t.y.clamp(0.0, 1.0));
+                        let (ax, ay) = to_abs(t.x, t.y);
+                        pointer.motion_absolute(time(start), ax, ay, xe, ye);
+                        pointer.frame();
+                        debug!(
+                            "INJECT touch phase={:?} norm=({:.4},{:.4}) -> abs=({ax},{ay}) button={:?}",
+                            t.phase, t.x, t.y, t.button
+                        );
+                        match t.phase {
+                            TouchPhase::Began => {
+                                if finger_button.is_none() && pressed.is_none() {
+                                    let button = match t.button.as_deref() {
+                                        Some("right") => BTN_RIGHT,
+                                        Some("middle") => BTN_MIDDLE,
+                                        _ => BTN_LEFT,
+                                    };
+                                    pointer.button(
+                                        time(start),
+                                        button,
+                                        wl_pointer::ButtonState::Pressed,
+                                    );
+                                    pointer.frame();
+                                    finger_button = Some(button);
+                                    debug!("INJECT touch button {button:#x} down");
+                                }
                             }
-                        }
-                        TouchPhase::Moved => {}
-                        TouchPhase::Ended | TouchPhase::Cancelled => {
-                            if let Some(button) = finger_button.take() {
-                                pointer.button(time(start), button, wl_pointer::ButtonState::Released);
-                                pointer.frame();
-                                debug!("INJECT touch button {button:#x} up");
-                            }
-                        }
-                    }
-                }
-            }
-            InputCmd::Scroll(s) => {
-                if gestures.is_some() {
-                    if pinch.committed {
-                        let phase = s.phase.as_deref();
-                        if matches!(phase, Some("ended" | "cancelled")) {
-                            ignore_scroll_tail = false;
-                        } else if matches!(phase, Some("began" | "changed")) {
-                            ignore_scroll_tail = true;
-                        }
-                        if phase == Some("changed") && (s.dx != 0. || s.dy != 0.) {
-                            // Keep translating fingers in the pinch stream, not in pointer axes.
-                            if let Some(client) = &mut gestures {
-                                if let Err(e) = client.send_pinch(
-                                    PointerGesturePhase::Update, 2, s.dx / scale, s.dy / scale,
-                                    pinch.scale, 0.,
-                                ) {
-                                    warn!("niri pinch translation failed: {e:#}");
-                                    cancel_pinch(&mut gestures, &mut pinch);
-                                    gestures = None;
+                            TouchPhase::Moved => {}
+                            TouchPhase::Ended | TouchPhase::Cancelled => {
+                                if let Some(button) = finger_button.take() {
+                                    pointer.button(
+                                        time(start),
+                                        button,
+                                        wl_pointer::ButtonState::Released,
+                                    );
+                                    pointer.frame();
+                                    debug!("INJECT touch button {button:#x} up");
                                 }
                             }
                         }
-                        continue;
                     }
-                    match s.phase.as_deref() {
-                        Some("began") => {
-                            ignore_scroll_tail = false;
-                            if let (Some(x), Some(y)) = (s.x, s.y) {
-                                virtual_cursor = (x.clamp(0., 1.), y.clamp(0., 1.));
-                                last_remote_move = now;
-                                let (ax, ay) = to_abs(x, y);
-                                pointer.motion_absolute(time(start), ax, ay, xe, ye);
+                }
+                InputCmd::Scroll(s) => {
+                    if gestures.is_some() {
+                        if pinch.committed {
+                            let phase = s.phase.as_deref();
+                            if matches!(phase, Some("ended" | "cancelled")) {
+                                ignore_scroll_tail = false;
+                            } else if matches!(phase, Some("began" | "changed")) {
+                                ignore_scroll_tail = true;
+                            }
+                            if phase == Some("changed") && (s.dx != 0. || s.dy != 0.) {
+                                // Keep translating fingers in the pinch stream, not in pointer axes.
+                                if let Some(client) = &mut gestures {
+                                    if let Err(e) = client.send_pinch(
+                                        PointerGesturePhase::Update,
+                                        2,
+                                        s.dx / scale,
+                                        s.dy / scale,
+                                        pinch.scale,
+                                        0.,
+                                    ) {
+                                        warn!("niri pinch translation failed: {e:#}");
+                                        cancel_pinch(&mut gestures, &mut pinch);
+                                        gestures = None;
+                                    }
+                                }
+                            }
+                            continue;
+                        }
+                        match s.phase.as_deref() {
+                            Some("began") => {
+                                ignore_scroll_tail = false;
+                                if let (Some(x), Some(y)) = (s.x, s.y) {
+                                    virtual_cursor = (x.clamp(0., 1.), y.clamp(0., 1.));
+                                    last_remote_move = now;
+                                    let (ax, ay) = to_abs(x, y);
+                                    pointer.motion_absolute(time(start), ax, ay, xe, ye);
+                                    pointer.frame();
+                                }
+                                finger_scroll_active = true;
+                            }
+                            Some("ended" | "cancelled") => {
+                                stop_finger_scroll(
+                                    &pointer,
+                                    time(start),
+                                    &mut finger_scroll_active,
+                                );
+                                ignore_scroll_tail = false;
+                            }
+                            Some("changed") if ignore_scroll_tail => {}
+                            Some("changed") | None => {
+                                finger_scroll_active |= s.phase.is_some();
+                                pointer.axis_source(wl_pointer::AxisSource::Finger);
+                                if s.dx != 0. {
+                                    pointer.axis(
+                                        time(start),
+                                        wl_pointer::Axis::HorizontalScroll,
+                                        -s.dx / scale,
+                                    );
+                                }
+                                if s.dy != 0. {
+                                    pointer.axis(
+                                        time(start),
+                                        wl_pointer::Axis::VerticalScroll,
+                                        -s.dy / scale,
+                                    );
+                                }
                                 pointer.frame();
                             }
-                            finger_scroll_active = true;
+                            _ => {}
                         }
-                        Some("ended" | "cancelled") => {
-                            stop_finger_scroll(&pointer, time(start), &mut finger_scroll_active);
-                            ignore_scroll_tail = false;
+                    } else if hardware.has_touch() && s.phase.is_some() {
+                        debug!(
+                            "INJECT scroll phase={:?} -> touchscreen center=({:.4},{:.4})",
+                            s.phase,
+                            s.x.unwrap_or(0.5),
+                            s.y.unwrap_or(0.5)
+                        );
+                        hardware.scroll(&s);
+                    } else {
+                        // §6.1: deltas in video pixels with natural-scrolling sign
+                        // (content follows the fingers). wl_pointer's positive vertical
+                        // axis scrolls content up, so the sign flips; units are logical pixels.
+                        pointer.axis_source(wl_pointer::AxisSource::Finger);
+                        if s.dy != 0.0 {
+                            pointer.axis(
+                                time(start),
+                                wl_pointer::Axis::VerticalScroll,
+                                -s.dy / scale,
+                            );
                         }
-                        Some("changed") if ignore_scroll_tail => {}
-                        Some("changed") | None => {
-                            finger_scroll_active |= s.phase.is_some();
-                            pointer.axis_source(wl_pointer::AxisSource::Finger);
-                            if s.dx != 0. {
-                                pointer.axis(time(start), wl_pointer::Axis::HorizontalScroll, -s.dx / scale);
-                            }
-                            if s.dy != 0. {
-                                pointer.axis(time(start), wl_pointer::Axis::VerticalScroll, -s.dy / scale);
-                            }
-                            pointer.frame();
+                        if s.dx != 0.0 {
+                            pointer.axis(
+                                time(start),
+                                wl_pointer::Axis::HorizontalScroll,
+                                -s.dx / scale,
+                            );
                         }
-                        _ => {}
-                    }
-                } else if hardware.has_touch() && s.phase.is_some() {
-                    debug!(
-                        "INJECT scroll phase={:?} -> touchscreen center=({:.4},{:.4})",
-                        s.phase,
-                        s.x.unwrap_or(0.5),
-                        s.y.unwrap_or(0.5)
-                    );
-                    hardware.scroll(&s);
-                } else {
-                    // §6.1: deltas in video pixels with natural-scrolling sign
-                    // (content follows the fingers). wl_pointer's positive vertical
-                    // axis scrolls content up, so the sign flips; units are logical pixels.
-                    pointer.axis_source(wl_pointer::AxisSource::Finger);
-                    if s.dy != 0.0 {
-                        pointer.axis(time(start), wl_pointer::Axis::VerticalScroll, -s.dy / scale);
-                    }
-                    if s.dx != 0.0 {
-                        pointer.axis(
-                            time(start),
-                            wl_pointer::Axis::HorizontalScroll,
-                            -s.dx / scale,
+                        pointer.frame();
+                        debug!(
+                            "INJECT scroll fallback dx={:.2} dy={:.2} scale={scale}",
+                            s.dx, s.dy
                         );
                     }
-                    pointer.frame();
-                    debug!(
-                        "INJECT scroll fallback dx={:.2} dy={:.2} scale={scale}",
-                        s.dx, s.dy
-                    );
                 }
             }
-        }
         }
         hardware.flush_touch();
         conn.flush()?;
@@ -1006,7 +1124,13 @@ mod tests {
     use super::*;
 
     fn gesture(kind: &str, phase: &str, value: f64) -> GestureEvent {
-        GestureEvent { gesture: kind.into(), phase: phase.into(), value, x: 0.5, y: 0.5 }
+        GestureEvent {
+            gesture: kind.into(),
+            phase: phase.into(),
+            value,
+            x: 0.5,
+            y: 0.5,
+        }
     }
 
     #[test]
@@ -1021,13 +1145,22 @@ mod tests {
         assert!(!pinch.committed);
         assert!(matches!(pinch.event(&gesture("zoom", "changed", 0.2)),
             Some(PinchAction::Commit { scale, .. }) if scale > 1.));
-        assert!(matches!(pinch.event(&gesture("zoom", "changed", 0.25 / pinch.scale - 1.)),
-            Some(PinchAction::Update { scale, rotation: 0. }) if (scale - 0.25).abs() < 1e-9));
-        assert_eq!(pinch.event(&gesture("rotate", "changed", -12.)),
-            Some(PinchAction::Update { scale: pinch.scale, rotation: -12. }));
+        assert!(
+            matches!(pinch.event(&gesture("zoom", "changed", 0.25 / pinch.scale - 1.)),
+            Some(PinchAction::Update { scale, rotation: 0. }) if (scale - 0.25).abs() < 1e-9)
+        );
+        assert_eq!(
+            pinch.event(&gesture("rotate", "changed", -12.)),
+            Some(PinchAction::Update {
+                scale: pinch.scale,
+                rotation: -12.
+            })
+        );
         assert_eq!(pinch.event(&gesture("zoom", "ended", 0.)), None);
-        assert_eq!(pinch.event(&gesture("rotate", "ended", 0.)),
-            Some(PinchAction::Finish(PointerGesturePhase::End)));
+        assert_eq!(
+            pinch.event(&gesture("rotate", "ended", 0.)),
+            Some(PinchAction::Finish(PointerGesturePhase::End))
+        );
         assert!(!pinch.committed);
     }
 
@@ -1035,15 +1168,36 @@ mod tests {
     fn proximity_cancels_pinch_and_tip_up_only_ends_implicit_range() {
         let mut pinch = PinchSession::default();
         pinch.event(&gesture("rotate", "began", 0.));
-        assert!(matches!(pinch.event(&gesture("rotate", "changed", 4.)), Some(PinchAction::Commit { .. })));
+        assert!(matches!(
+            pinch.event(&gesture("rotate", "changed", 4.)),
+            Some(PinchAction::Commit { .. })
+        ));
         let mut palm = PalmRejection::default();
         let now = Instant::now();
-        let proximity = |entering| InputCmd::Proximity(Proximity { entering, x: 0.5, y: 0.5 });
-        let pencil = |phase| InputCmd::Pencil(Pencil {
-            phase, x: 0.5, y: 0.5, pressure: 0.5, azimuth: 0., altitude: 1., rotation: 0., t: None,
-        });
+        let proximity = |entering| {
+            InputCmd::Proximity(Proximity {
+                entering,
+                x: 0.5,
+                y: 0.5,
+            })
+        };
+        let pencil = |phase| {
+            InputCmd::Pencil(Pencil {
+                phase,
+                x: 0.5,
+                y: 0.5,
+                pressure: 0.5,
+                azimuth: 0.,
+                altitude: 1.,
+                rotation: 0.,
+                t: None,
+            })
+        };
         assert!(palm.observe(&proximity(true), now));
-        assert_eq!(pinch.cancel(), Some(PinchAction::Finish(PointerGesturePhase::Cancel)));
+        assert_eq!(
+            pinch.cancel(),
+            Some(PinchAction::Finish(PointerGesturePhase::Cancel))
+        );
         assert_eq!(pinch.cancel(), None);
         assert!(!palm.observe(&pencil(PencilPhase::Down), now));
         assert!(!palm.observe(&pencil(PencilPhase::Up), now));
@@ -1060,16 +1214,26 @@ mod tests {
     #[test]
     #[ignore = "requires an isolated niri output with Blender focused"]
     fn live_niri_pinch_probe() {
-        assert!(!std::path::Path::new("/dev/uinput").exists(), "run in an isolated /dev");
+        assert!(
+            !std::path::Path::new("/dev/uinput").exists(),
+            "run in an isolated /dev"
+        );
         assert!(std::env::var_os("OD_TEST_ISOLATED_PEN").is_some());
         let output = std::env::var("OD_TEST_INPUT_OUTPUT").expect("isolated test output");
-        let mut input = InputInjector::start(&output, 1., pen::Map::full(), 4. / 3.).unwrap();
+        let mut input = InputInjector::start(&output, 1., Some(pen::Map::full()), 4. / 3.).unwrap();
         let wait = |ms| std::thread::sleep(Duration::from_millis(ms));
         let mark = |name: &str| {
-            eprintln!("{:.3} {name}", std::time::UNIX_EPOCH.elapsed().unwrap().as_secs_f64());
+            eprintln!(
+                "{:.3} {name}",
+                std::time::UNIX_EPOCH.elapsed().unwrap().as_secs_f64()
+            );
         };
         let scroll = |phase: &str, dx, dy| Scroll {
-            dx, dy, phase: Some(phase.into()), x: Some(0.5), y: Some(0.5),
+            dx,
+            dy,
+            phase: Some(phase.into()),
+            x: Some(0.5),
+            y: Some(0.5),
         };
         let pinch = |input: &mut InputInjector, name, kind, delta, drift| {
             if drift {
@@ -1108,17 +1272,29 @@ mod tests {
 
         for (shift, mode) in [(false, "orbit"), (true, "pan")] {
             let mut keyboard = shift.then(|| {
-                let mut child = std::process::Command::new(std::env::var_os("OD_TEST_SHIFT").unwrap())
-                    .stdin(std::process::Stdio::piped())
-                    .stdout(std::process::Stdio::piped())
-                    .spawn().unwrap();
+                let mut child =
+                    std::process::Command::new(std::env::var_os("OD_TEST_SHIFT").unwrap())
+                        .stdin(std::process::Stdio::piped())
+                        .stdout(std::process::Stdio::piped())
+                        .spawn()
+                        .unwrap();
                 use std::io::Read as _;
                 let mut ready = [0];
-                child.stdout.as_mut().unwrap().read_exact(&mut ready).unwrap();
+                child
+                    .stdout
+                    .as_mut()
+                    .unwrap()
+                    .read_exact(&mut ready)
+                    .unwrap();
                 assert_eq!(ready, [b'R']);
                 child
             });
-            for (direction, dx, dy) in [("+X", 10., 0.), ("-X", -10., 0.), ("+Y", 0., 10.), ("-Y", 0., -10.)] {
+            for (direction, dx, dy) in [
+                ("+X", 10., 0.),
+                ("-X", -10., 0.),
+                ("+Y", 0., 10.),
+                ("-Y", 0., -10.),
+            ] {
                 mark(&format!("{mode}{direction}"));
                 input.scroll(&scroll("began", 0., 0.));
                 input.gesture(&gesture("zoom", "began", 0.));
@@ -1143,7 +1319,13 @@ mod tests {
 
         let palm = |input: &mut InputInjector| {
             for phase in [TouchPhase::Began, TouchPhase::Moved, TouchPhase::Ended] {
-                input.touch(&Touch { phase, x: 0.5, y: 0.5, button: None, t: None });
+                input.touch(&Touch {
+                    phase,
+                    x: 0.5,
+                    y: 0.5,
+                    button: None,
+                    t: None,
+                });
             }
             input.scroll(&scroll("began", 0., 0.));
             input.scroll(&scroll("changed", 60., 60.));
@@ -1153,19 +1335,34 @@ mod tests {
             }
         };
         mark("hover-palm");
-        input.proximity(&Proximity { entering: true, x: 0.5, y: 0.5 });
+        input.proximity(&Proximity {
+            entering: true,
+            x: 0.5,
+            y: 0.5,
+        });
         palm(&mut input);
         wait(400);
         mark("draw-palm");
         for phase in [PencilPhase::Down, PencilPhase::Move, PencilPhase::Up] {
             input.pencil(&Pencil {
-                phase, x: 0.5, y: 0.5, pressure: 0.5, azimuth: 0., altitude: 1., rotation: 0., t: None,
+                phase,
+                x: 0.5,
+                y: 0.5,
+                pressure: 0.5,
+                azimuth: 0.,
+                altitude: 1.,
+                rotation: 0.,
+                t: None,
             });
             palm(&mut input);
             wait(60);
         }
         mark("cooldown-palm");
-        input.proximity(&Proximity { entering: false, x: 0.5, y: 0.5 });
+        input.proximity(&Proximity {
+            entering: false,
+            x: 0.5,
+            y: 0.5,
+        });
         wait(60);
         palm(&mut input);
         wait(400);

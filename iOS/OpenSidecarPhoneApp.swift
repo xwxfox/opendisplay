@@ -711,12 +711,6 @@ final class ReceiverModel: ObservableObject {
         if let budget = DecodeBudget.maxPixelsPerSecond(model: DecodeBudget.currentModel) {
             receiver.setDecodeBudget(maxPixelsPerSecond: budget)
         }
-        #if DEBUG
-        Task { @MainActor [weak receiver] in
-            guard let receiver else { return }
-            await DebugInputReplay.run(receiver: receiver)
-        }
-        #endif
         let savedName = UserDefaults.standard.string(forKey: "deviceName")
         receiver.serviceName = (savedName?.isEmpty == false) ? savedName! : UIDevice.current.name
         receiver.objectWillChange

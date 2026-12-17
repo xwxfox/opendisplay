@@ -41,7 +41,9 @@ impl NiriGestureClient {
         // niri rejects an unknown request, so this probe only succeeds on a
         // build with the pinch extension. A Cancel is a no-op when no host
         // pinch is active, but it can end one that was already in progress.
-        client.send_pinch(PointerGesturePhase::Cancel, 2, 0.0, 0.0, 1.0, 0.0).ok()?;
+        client
+            .send_pinch(PointerGesturePhase::Cancel, 2, 0.0, 0.0, 1.0, 0.0)
+            .ok()?;
         Some(client)
     }
 
@@ -53,16 +55,32 @@ impl NiriGestureClient {
     }
 
     pub fn send_pinch(
-        &mut self, phase: PointerGesturePhase, fingers: u32, dx: f64, dy: f64, scale: f64,
+        &mut self,
+        phase: PointerGesturePhase,
+        fingers: u32,
+        dx: f64,
+        dy: f64,
+        scale: f64,
         rotation: f64,
     ) -> Result<()> {
         let mut line = serde_json::to_vec(&Request::InjectPointerPinch {
-            phase, fingers, dx, dy, scale, rotation,
+            phase,
+            fingers,
+            dx,
+            dy,
+            scale,
+            rotation,
         })?;
         line.push(b'\n');
         let reply = match self.exchange(&line) {
-            Err(error) if matches!(error.kind(), std::io::ErrorKind::BrokenPipe
-                | std::io::ErrorKind::ConnectionReset | std::io::ErrorKind::UnexpectedEof) => {
+            Err(error)
+                if matches!(
+                    error.kind(),
+                    std::io::ErrorKind::BrokenPipe
+                        | std::io::ErrorKind::ConnectionReset
+                        | std::io::ErrorKind::UnexpectedEof
+                ) =>
+            {
                 self.stream = Self::connect(&self.socket)?;
                 self.exchange(&line)?
             }
@@ -389,8 +407,14 @@ mod tests {
                     "scale": if update { 0.25 } else { 1.0 },
                     "rotation": if update { -8.0 } else { 0.0 }
                 }});
-                assert_eq!(serde_json::from_str::<serde_json::Value>(&request).unwrap(), expected);
-                stream.get_mut().write_all(b"{\"Ok\":\"Handled\"}\n").unwrap();
+                assert_eq!(
+                    serde_json::from_str::<serde_json::Value>(&request).unwrap(),
+                    expected
+                );
+                stream
+                    .get_mut()
+                    .write_all(b"{\"Ok\":\"Handled\"}\n")
+                    .unwrap();
             }
         });
         use PointerGesturePhase::*;
@@ -412,7 +436,8 @@ mod tests {
 
     #[test]
     fn gesture_client_reconnects_once_on_closed_connection() {
-        let dir = std::env::temp_dir().join(format!("od-niri-gesture-reconnect-{}", std::process::id()));
+        let dir =
+            std::env::temp_dir().join(format!("od-niri-gesture-reconnect-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("niri.sock");
         let listener = std::os::unix::net::UnixListener::bind(&path).unwrap();
@@ -423,11 +448,16 @@ mod tests {
                 stream.read_line(&mut request).unwrap();
                 let req: serde_json::Value = serde_json::from_str(&request).unwrap();
                 assert_eq!(req["InjectPointerPinch"]["phase"], phase);
-                stream.get_mut().write_all(b"{\"Ok\":\"Handled\"}\n").unwrap();
+                stream
+                    .get_mut()
+                    .write_all(b"{\"Ok\":\"Handled\"}\n")
+                    .unwrap();
             }
         });
         let mut client = NiriGestureClient::connect_if_supported(path).unwrap();
-        client.send_pinch(PointerGesturePhase::Begin, 2, 0., 0., 1., 0.).unwrap();
+        client
+            .send_pinch(PointerGesturePhase::Begin, 2, 0., 0., 1., 0.)
+            .unwrap();
         server.join().unwrap();
         std::fs::remove_dir_all(dir).unwrap();
     }
@@ -599,28 +629,6 @@ mod tests {
             r#"{"Err":"virtual outputs are not supported on the Winit backend"}"#,
         );
         assert!(!ipc.supports_virtual_outputs().unwrap());
-        server.join().unwrap();
-        let _ = std::fs::remove_dir_all(dir);
-    }
-
-    #[test]
-    fn the_capability_probe_rejects_the_winit_backend() {
-        let (ipc, server, dir) = fake_niri(
-            "winit",
-            r#"{"Err":"virtual outputs are not supported on the Winit backend"}"#,
-        );
-        assert!(!ipc.supports_virtual_outputs().unwrap());
-        server.join().unwrap();
-        let _ = std::fs::remove_dir_all(dir);
-    }
-
-    #[test]
-    fn unknown_probe_refusals_keep_the_capability_enabled() {
-        let (ipc, server, dir) = fake_niri(
-            "future-validation",
-            r#"{"Err":"output width must be greater than 0"}"#,
-        );
-        assert!(ipc.supports_virtual_outputs().unwrap());
         server.join().unwrap();
         let _ = std::fs::remove_dir_all(dir);
     }

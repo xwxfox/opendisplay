@@ -57,8 +57,8 @@ final class PanelRateHold {
     /// screen gets no link: there is nothing faster to ask for.
     static let fastestOrdinaryPanelRate = 62
 
-    static func wantsLink(panelRate: Int, supportsRateHold: Bool) -> Bool {
-        supportsRateHold && panelRate > fastestOrdinaryPanelRate
+    static func wantsLink(panelRate: Int, isPhone: Bool) -> Bool {
+        isPhone && panelRate > fastestOrdinaryPanelRate
     }
 
     /// Two frames no further apart than this are motion (7 fps and up).
@@ -93,7 +93,7 @@ final class PanelRateHold {
     /// The link exists and asks for the fast rate right now.
     var isAsking: Bool { link.map { !$0.isPaused } ?? false }
 
-    private let supportsRateHold: Bool
+    private let isPhone: Bool
     private let makeLink: () -> PanelRateLink
     private let makeTimer: (TimeInterval, @escaping () -> Void) -> PanelRateTimer
     private let now: () -> TimeInterval
@@ -107,12 +107,12 @@ final class PanelRateHold {
     private var lastMotionAt = -TimeInterval.infinity
     private var waitingForMotion = false
 
-    init(supportsRateHold: Bool,
+    init(isPhone: Bool,
          makeLink: @escaping () -> PanelRateLink,
          makeTimer: @escaping (TimeInterval, @escaping () -> Void) -> PanelRateTimer
              = { MainQueueTimer(interval: $0, handler: $1) },
          now: @escaping () -> TimeInterval = { ProcessInfo.processInfo.systemUptime }) {
-        self.supportsRateHold = supportsRateHold
+        self.isPhone = isPhone
         self.makeLink = makeLink
         self.makeTimer = makeTimer
         self.now = now
@@ -177,7 +177,7 @@ final class PanelRateHold {
     /// made when there is none and only dropped by invalidating it.
     private func reconcile() {
         let wanted = isForeground && !isLowPowerMode
-            && Self.wantsLink(panelRate: panelRate, supportsRateHold: supportsRateHold)
+            && Self.wantsLink(panelRate: panelRate, isPhone: isPhone)
         if wanted, link == nil {
             link = makeLink()
             setWaitingForMotion(true)
@@ -244,7 +244,7 @@ extension PanelRateHold {
     /// The hold the video view owns: a real display link, dropped in the
     /// background and in Low Power Mode.
     static func forVideoView() -> PanelRateHold {
-        let hold = PanelRateHold(supportsRateHold: UIDevice.current.userInterfaceIdiom == .phone) {
+        let hold = PanelRateHold(isPhone: UIDevice.current.userInterfaceIdiom == .phone) {
             DisplayLinkRequest()
         }
         hold.follow(Signals(
@@ -268,42 +268,7 @@ private final class DisplayLinkRequest: PanelRateLink {
     /// The link retains its target, so the target is an object of its own
     /// that knows nothing: no cycle, whoever forgets to invalidate.
     private final class Target: NSObject {
-        #if DEBUG
-        private var windowStart: CFTimeInterval?
-        private var lastTimestamp: CFTimeInterval?
-        private var callbacks = 0
-        private var longGaps = 0
-        private var longestGap: CFTimeInterval = 0
-        #endif
-
-        @objc func tick(_ link: CADisplayLink) {
-            #if DEBUG
-            let timestamp = link.timestamp
-            let period = link.targetTimestamp - timestamp
-            guard let start = windowStart, let last = lastTimestamp, timestamp - last < 0.1 else {
-                windowStart = timestamp
-                lastTimestamp = timestamp
-                callbacks = 0
-                longGaps = 0
-                longestGap = 0
-                return
-            }
-            let gap = timestamp - last
-            lastTimestamp = timestamp
-            callbacks += 1
-            if gap > 0.0125 { longGaps += 1 }
-            longestGap = max(gap, longestGap)
-            let elapsed = timestamp - start
-            if elapsed >= 5, period > 0 {
-                Log.info(String(format: "panel cadence: %.1f callbacks/s, %.1f Hz scheduled, %d gaps above 12.5 ms, max %.1f ms",
-                                Double(callbacks) / elapsed, 1 / period, longGaps, longestGap * 1000))
-                windowStart = timestamp
-                callbacks = 0
-                longGaps = 0
-                longestGap = 0
-            }
-            #endif
-        }
+        @objc func tick(_ link: CADisplayLink) {}
     }
 
     private let link: CADisplayLink

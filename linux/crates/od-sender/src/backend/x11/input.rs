@@ -6,8 +6,8 @@ use std::sync::mpsc;
 
 use anyhow::{Context, Result};
 use opendisplay_proto::control::{
-    GestureEvent, HardwareKey, HardwarePointer, HardwareScroll, Pencil, PencilButton, PreciseScroll,
-    Proximity, RelativePointer, Scroll, Touch, TouchPhase,
+    GestureEvent, HardwareKey, HardwarePointer, HardwareScroll, Pencil, PencilButton,
+    PreciseScroll, Proximity, RelativePointer, Scroll, Touch, TouchPhase,
 };
 use tracing::{debug, warn};
 use x11rb::connection::Connection;
@@ -428,29 +428,77 @@ mod tests {
     #[test]
     fn scroll_accumulates_into_wheel_clicks() {
         let mut m = Mapper::new(R); // step 8.44 video pixels
-        assert!(m.scroll(&Scroll { dx: 0.0, dy: 5.0, phase: None, x: None, y: None }).is_empty());
+        assert!(
+            m.scroll(&Scroll {
+                dx: 0.0,
+                dy: 5.0,
+                phase: None,
+                x: None,
+                y: None
+            })
+            .is_empty()
+        );
         assert_eq!(
-            m.scroll(&Scroll { dx: 0.0, dy: 5.0, phase: None, x: None, y: None }),
+            m.scroll(&Scroll {
+                dx: 0.0,
+                dy: 5.0,
+                phase: None,
+                x: None,
+                y: None
+            }),
             [Call::Button(4, true), Call::Button(4, false)]
         );
-        let up = m.scroll(&Scroll { dx: 0.0, dy: -20.0, phase: None, x: None, y: None });
+        let up = m.scroll(&Scroll {
+            dx: 0.0,
+            dy: -20.0,
+            phase: None,
+            x: None,
+            y: None,
+        });
         assert_eq!(up.len(), 4, "{up:?}");
         assert!(up.iter().all(|c| matches!(c, Call::Button(5, _))));
-        let side = m.scroll(&Scroll { dx: 9.0, dy: 0.0, phase: None, x: None, y: None });
+        let side = m.scroll(&Scroll {
+            dx: 9.0,
+            dy: 0.0,
+            phase: None,
+            x: None,
+            y: None,
+        });
         assert_eq!(side, [Call::Button(6, true), Call::Button(6, false)]);
     }
 
     #[test]
     fn nonsense_scroll_is_bounded_and_does_not_stick() {
         let mut m = Mapper::new(R);
-        let huge = m.scroll(&Scroll { dx: 0.0, dy: 1e300, phase: None, x: None, y: None });
+        let huge = m.scroll(&Scroll {
+            dx: 0.0,
+            dy: 1e300,
+            phase: None,
+            x: None,
+            y: None,
+        });
         assert_eq!(huge.len(), 2 * MAX_CLICKS_PER_EVENT as usize);
         for bad in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
-            assert!(m.scroll(&Scroll { dx: bad, dy: bad, phase: None, x: None, y: None }).is_empty());
+            assert!(
+                m.scroll(&Scroll {
+                    dx: bad,
+                    dy: bad,
+                    phase: None,
+                    x: None,
+                    y: None
+                })
+                .is_empty()
+            );
         }
         // Scrolling still works afterwards, from a clean remainder.
         assert_eq!(
-            m.scroll(&Scroll { dx: 0.0, dy: 9.0, phase: None, x: None, y: None }),
+            m.scroll(&Scroll {
+                dx: 0.0,
+                dy: 9.0,
+                phase: None,
+                x: None,
+                y: None
+            }),
             [Call::Button(4, true), Call::Button(4, false)]
         );
     }

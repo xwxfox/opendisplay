@@ -941,7 +941,13 @@ mod tests {
                 button: None,
                 t: None,
             }),
-            ControlMessage::Scroll(Scroll { dx: -3.0, dy: 12.5, phase: None, x: None, y: None }),
+            ControlMessage::Scroll(Scroll {
+                dx: -3.0,
+                dy: 12.5,
+                phase: None,
+                x: None,
+                y: None,
+            }),
             ControlMessage::Pencil(Pencil {
                 phase: PencilPhase::Hover,
                 x: 0.0,

@@ -88,9 +88,6 @@ final class StreamReceiver: ObservableObject {
     private var listener: NWListener?
     private var listenerHealthy = false
     private var connection: NWConnection?
-    #if os(iOS) && DEBUG
-    var debugInputReplayConnection: ObjectIdentifier? { connection.map(ObjectIdentifier.init) }
-    #endif
     // Cursor side channel: UDP on port+1. Cursor positions ride TCP behind
     // multi-hundred-KB video frames, so over WiFi one late frame stalls the
     // cursor with it (head-of-line blocking). UDP datagrams skip that queue.
@@ -139,7 +136,6 @@ final class StreamReceiver: ObservableObject {
     /// walks the interface list, and input arrives a thousand times a second.
     private var portalGate: (direct: Bool, at: TimeInterval)?
     private var lastCursorSeq: UInt64 = 0
-    private var cursorUdpAcked = false
     // Cursor channel health for the HUD/stats: how many positions landed and
     // how many datagrams never did (sequence gaps + reordered drops). A
     // stuttering pointer with a healthy count means the drawing side; a low
@@ -228,9 +224,6 @@ final class StreamReceiver: ObservableObject {
     private var decompressionSession: VTDecompressionSession?
     private var decodeWindow: [Double] = []
     private var photonWindow: [Double] = []
-    #if os(iOS) && DEBUG
-    private var lastVideoMetrics: (time: TimeInterval, total: Int, dropped: Int)?
-    #endif
     private var loggedDisplayPath = false
     private var decodeErrorCount = 0
     // Default OFF: A/B measurement showed the system video layer reaches
@@ -546,7 +539,6 @@ final class StreamReceiver: ObservableObject {
             self.cursorConnection?.cancel()
             self.cursorConnection = conn
             self.lastCursorSeq = 0
-            self.cursorUdpAcked = false
             conn.stateUpdateHandler = { [weak self] state in
                 guard let self, self.cursorConnection === conn else { return }
                 if case .failed(let error) = state {
@@ -613,18 +605,18 @@ final class StreamReceiver: ObservableObject {
         guard let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
               obj["type"] as? String == "cursor",
               let seq = (obj["s"] as? NSNumber)?.uint64Value else { return }
-        // The sender mirrors cursor positions on TCP until the first UDP
-        // datagram is acknowledged. The TCP copy can land first and advance
-        // lastCursorSeq, so ack the first UDP datagram regardless of the
-        // shared sequence floor; applyCursor still drops any duplicate.
-        if !cursorUdpAcked {
-            cursorUdpAcked = true
+        // Loss accounting only; the floor itself is enforced in applyCursor,
+        // shared with TCP. Counts run slightly hot during the brief window
+        // where the sender still mirrors to TCP (duplicates read as drops).
+        guard seq > lastCursorSeq else { cursorLostThisWindow += 1; return }
+        if lastCursorSeq == 0 {
+            // First datagram of this flow: tell the sender the channel truly
+            // delivers (UDP .ready proves only a local route — a firewalled
+            // port would otherwise eat the cursor forever, PROTOCOL.md 6.3).
             Log.info("cursor channel: receiving datagrams")
             sendControl(["type": "cursorAck"])
-        } else if seq > lastCursorSeq {
-            cursorLostThisWindow += Int(clamping: seq - lastCursorSeq - 1)
         } else {
-            cursorLostThisWindow += 1
+            cursorLostThisWindow += Int(seq - lastCursorSeq - 1)
         }
         applyCursor(obj)
     }
@@ -746,7 +738,6 @@ final class StreamReceiver: ObservableObject {
         portalGate = nil
         DispatchQueue.main.async { self.onPortalSessionReplaced?() }
         lastCursorSeq = 0   // the sender restarts its cursor sequence per session
-        cursorUdpAcked = false
         cursorPortAnnounced = false
         // Hide the previous sender's cursor: replayed into a fresh video view
         // it would ghost over a new sender that never sends one (mirror mode
@@ -981,9 +972,6 @@ final class StreamReceiver: ObservableObject {
         lastFrameAt = nil
         frameIntervals.removeAll()
         decodeFlushes = 0
-        #if os(iOS) && DEBUG
-        lastVideoMetrics = nil
-        #endif
         // The normal AVSampleBufferDisplayLayer path must never inherit the
         // previous session's last frame. The cursor is a separate channel, so
         // retaining that image can otherwise look like a live desktop even
@@ -1631,11 +1619,6 @@ final class StreamReceiver: ObservableObject {
             statsReportCounter += 1
             if statsReportCounter >= 5 {
                 statsReportCounter = 0
-                #if os(iOS) && DEBUG
-                if #available(iOS 17.4, *), !useMetalPath {
-                    sampleVideoMetrics()
-                }
-                #endif
                 sendControl([
                     "type": "stats",
                     "transport": transport,
@@ -1676,30 +1659,6 @@ final class StreamReceiver: ObservableObject {
     }
 
     // MARK: - Explicit decode (Metal renderer path)
-
-    #if os(iOS) && DEBUG
-    @available(iOS 17.4, *)
-    private func sampleVideoMetrics() {
-        guard let connection else { return }
-        let time = ProcessInfo.processInfo.systemUptime
-        displayLayer.sampleBufferRenderer.loadVideoPerformanceMetrics { [weak self, weak connection] metrics in
-            guard let self, let connection, let metrics else { return }
-            let total = metrics.totalNumberOfFrames
-            let dropped = metrics.numberOfDroppedFrames
-            self.queue.async {
-                guard self.connection === connection else { return }
-                let previous = self.lastVideoMetrics
-                self.lastVideoMetrics = (time, total, dropped)
-                guard let previous, time > previous.time,
-                      total >= previous.total, dropped >= previous.dropped else { return }
-                let lost = dropped - previous.dropped
-                let shown = max(0, total - previous.total - lost)
-                Log.info(String(format: "video presentation: %.2f fps, %d shown, %d dropped in %.2f s",
-                                Double(shown) / (time - previous.time), shown, lost, time - previous.time))
-            }
-        }
-    }
-    #endif
 
     private func ensureDecompressionSession() {
         guard let formatDesc else { return }

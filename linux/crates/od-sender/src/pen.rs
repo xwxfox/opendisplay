@@ -772,7 +772,14 @@ mod tests {
         assert_eq!(at(&down, Axis::Pressure), Some(39_321));
         assert_eq!(at(&down, Axis::Distance), Some(0));
 
-        assert!(st.proximity(&Proximity { entering: true, x: 0.3, y: 0.4 }).is_empty());
+        assert!(
+            st.proximity(&Proximity {
+                entering: true,
+                x: 0.3,
+                y: 0.4
+            })
+            .is_empty()
+        );
 
         let moved = st.pencil(&pencil(PencilPhase::Move, 0.5, 0.5, 0.8));
         assert_eq!(pressed(&moved, Button::Touch), None);

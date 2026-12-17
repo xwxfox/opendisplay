@@ -452,7 +452,11 @@ mod tests {
         (session, now)
     }
 
-    fn forward(session: &mut SenderSession, now: Now, message: ControlMessage) -> Vec<SenderAction> {
+    fn forward(
+        session: &mut SenderSession,
+        now: Now,
+        message: ControlMessage,
+    ) -> Vec<SenderAction> {
         let payload = message.to_payload().unwrap();
         let mut out = Vec::new();
         session.on_control(now, &payload, &mut out);
@@ -462,7 +466,11 @@ mod tests {
     fn messages() -> Vec<(ControlMessage, u32)> {
         vec![
             (
-                ControlMessage::Key(HardwareKey { code: 4, down: true, modifiers: 0 }),
+                ControlMessage::Key(HardwareKey {
+                    code: 4,
+                    down: true,
+                    modifiers: 0,
+                }),
                 4,
             ),
             (
@@ -477,7 +485,11 @@ mod tests {
                 4,
             ),
             (
-                ControlMessage::HardwareScroll(HardwareScroll { dx: 1.0, dy: 2.0, modifiers: 0 }),
+                ControlMessage::HardwareScroll(HardwareScroll {
+                    dx: 1.0,
+                    dy: 2.0,
+                    modifiers: 0,
+                }),
                 4,
             ),
             (
@@ -547,7 +559,10 @@ mod tests {
                     t: None,
                 }),
             );
-            assert!(matches!(touch.as_slice(), [SenderAction::Touch(_)]), "pv {pv}: {touch:?}");
+            assert!(
+                matches!(touch.as_slice(), [SenderAction::Touch(_)]),
+                "pv {pv}: {touch:?}"
+            );
         }
     }
 }

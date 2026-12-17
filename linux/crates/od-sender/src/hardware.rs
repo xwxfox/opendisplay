@@ -233,7 +233,6 @@ fn set_bit(fd: i32, request: libc::c_ulong, bit: u16) -> io::Result<()> {
     }
 }
 
-
 struct Keyboard {
     device: Device,
     pressed: HashSet<u16>,
@@ -520,7 +519,14 @@ impl Touchscreen {
             return Ok(());
         }
         self.dirty = false;
-        let state = (self.active, self.contacts, self.center.0, self.center.1, self.spread, self.angle);
+        let state = (
+            self.active,
+            self.contacts,
+            self.center.0,
+            self.center.1,
+            self.spread,
+            self.angle,
+        );
         if self.last == Some(state) {
             return Ok(());
         }
@@ -595,14 +601,13 @@ impl Hardware {
         let mouse = Mouse::open()
             .map_err(|e| warn!("mouse injection unavailable: {e}"))
             .ok();
-        let touch = touch_map
-            .and_then(|map| match Touchscreen::open(map, aspect) {
-                Ok(t) => Some(t),
-                Err(e) => {
-                    warn!("touch injection unavailable: {e}");
-                    None
-                }
-            });
+        let touch = touch_map.and_then(|map| match Touchscreen::open(map, aspect) {
+            Ok(t) => Some(t),
+            Err(e) => {
+                warn!("touch injection unavailable: {e}");
+                None
+            }
+        });
         debug!(
             "hardware opened keyboard={} mouse={} touch={}",
             keyboard.is_some(),
@@ -662,7 +667,9 @@ impl Hardware {
     }
 
     pub fn relative_pointer(&mut self, input: &RelativePointer) {
-        let Some(mouse) = self.mouse.as_mut() else { return };
+        let Some(mouse) = self.mouse.as_mut() else {
+            return;
+        };
         debug!(
             "INJECT uinput relative phase={} dx={:.2} dy={:.2} button={}",
             input.phase, input.dx, input.dy, input.button
@@ -849,8 +856,8 @@ impl Hardware {
             debug!("INJECT gesture fallback: no mouse");
             return;
         };
-        match gesture.gesture.as_str() {
-            "zoom" => match gesture.phase.as_str() {
+        if gesture.gesture == "zoom" {
+            match gesture.phase.as_str() {
                 "began" => {
                     if !self.zooming {
                         self.zooming = true;
@@ -863,15 +870,12 @@ impl Hardware {
                         let _ = mouse.scroll(0.0, amount, true);
                     }
                 }
-                "ended" | "cancelled" => {
-                    if self.zooming {
-                        self.zooming = false;
-                        let _ = keyboard.key(0xE0, false);
-                    }
+                "ended" | "cancelled" if self.zooming => {
+                    self.zooming = false;
+                    let _ = keyboard.key(0xE0, false);
                 }
                 _ => {}
-            },
-            _ => {}
+            }
         }
     }
 
@@ -939,8 +943,8 @@ impl Drop for Hardware {
 /// HID Keyboard/Keypad usage → Linux evdev key code.
 fn linux_key(usage: u16) -> Option<u16> {
     let letters = [
-        30, 48, 46, 32, 18, 33, 34, 35, 23, 36, 37, 38, 50, 49, 24, 25, 16, 19, 31, 20, 22, 47,
-        17, 45, 21, 44,
+        30, 48, 46, 32, 18, 33, 34, 35, 23, 36, 37, 38, 50, 49, 24, 25, 16, 19, 31, 20, 22, 47, 17,
+        45, 21, 44,
     ];
     if (4..=29).contains(&usage) {
         return Some(letters[(usage - 4) as usize]);
@@ -950,23 +954,23 @@ fn linux_key(usage: u16) -> Option<u16> {
         return Some(digits[(usage - 30) as usize]);
     }
     let code = match usage {
-        40 => 28,  // Return
-        41 => 1,   // Escape
-        42 => 14,  // Backspace
-        43 => 15,  // Tab
-        44 => 57,  // Space
-        45 => 12,  // -
-        46 => 13,  // =
-        47 => 26,  // [
-        48 => 27,  // ]
-        49 => 43,  // backslash
-        51 => 39,  // ;
-        52 => 40,  // '
-        53 => 41,  // `
-        54 => 51,  // ,
-        55 => 52,  // .
-        56 => 53,  // /
-        57 => 58,  // Caps Lock
+        40 => 28, // Return
+        41 => 1,  // Escape
+        42 => 14, // Backspace
+        43 => 15, // Tab
+        44 => 57, // Space
+        45 => 12, // -
+        46 => 13, // =
+        47 => 26, // [
+        48 => 27, // ]
+        49 => 43, // backslash
+        51 => 39, // ;
+        52 => 40, // '
+        53 => 41, // `
+        54 => 51, // ,
+        55 => 52, // .
+        56 => 53, // /
+        57 => 58, // Caps Lock
         58..=68 => 59 + (usage - 58),
         69 => 70,  // Num Lock
         70 => 69,  // Scroll Lock
@@ -984,7 +988,7 @@ fn linux_key(usage: u16) -> Option<u16> {
         86 => 74,  // keypad -
         87 => 78,  // keypad +
         89..=98 => [79, 80, 81, 75, 76, 77, 71, 72, 73, 82][(usage - 89) as usize],
-        99 => 83,  // keypad .
+        99 => 83, // keypad .
         100 => 117,
         103 => 127, // Application
         104 => 116, // Power
