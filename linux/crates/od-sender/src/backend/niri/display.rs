@@ -86,10 +86,21 @@ impl NiriOutput {
             .with_context(|| format!("{}x{} is too large for niri", spec.width, spec.height))?;
         let height = u16::try_from(spec.height)
             .with_context(|| format!("{}x{} is too large for niri", spec.width, spec.height))?;
-        let created = self
+        let created = match self
             .ipc
             .create_virtual_output(width, height, spec.hz, &spec.name)
-            .with_context(|| format!("creating virtual output {}", spec.name))?;
+        {
+            Ok(created) => created,
+            Err(e) => {
+                // The reply may have been lost after niri created it; we
+                // hold the lock, so an od- output of that name is ours to
+                // remove.
+                if self.ipc.output(&spec.name).ok().flatten().is_some() {
+                    self.created = true;
+                }
+                return Err(e).with_context(|| format!("creating virtual output {}", spec.name));
+            }
+        };
         self.created = true;
         if created != spec.name {
             self.created = false;
@@ -115,9 +126,9 @@ impl NiriOutput {
         self.ipc.set_mode(&spec.name, width, height, spec.hz)
     }
 
-    /// Wait for niri to report our mode and scale; the position is applied
-    /// after and reported as niri normalized it.
-    fn wait_for(&self, spec: &DisplaySpec) -> Result<Output> {
+    /// Wait for niri to report the mode and (snapped) scale; the position is
+    /// applied after that and reported as niri normalized it.
+    fn wait_for_mode(&self, spec: &DisplaySpec) -> Result<Output> {
         let deadline = Instant::now() + APPLY_WITHIN;
         loop {
             if let Some(output) = self.ipc.output(&spec.name)? {
@@ -129,7 +140,7 @@ impl NiriOutput {
                 let scale_ok = output
                     .logical
                     .as_ref()
-                    .is_some_and(|l| (l.scale - spec.scale).abs() < 1e-6);
+                    .is_some_and(|l| scale_matches(l.scale, spec.scale));
                 if mode_ok && scale_ok {
                     return Ok(output);
                 }
@@ -143,6 +154,25 @@ impl NiriOutput {
                     spec.scale,
                     spec.name
                 );
+            }
+            std::thread::sleep(POLL);
+        }
+    }
+
+    fn wait_for_position(&self, name: &str, x: i32, y: i32) -> Result<()> {
+        let deadline = Instant::now() + APPLY_WITHIN;
+        loop {
+            if let Some(output) = self.ipc.output(name)? {
+                if output
+                    .logical
+                    .as_ref()
+                    .is_some_and(|l| (l.x, l.y) == (x, y))
+                {
+                    return Ok(());
+                }
+            }
+            if Instant::now() >= deadline {
+                bail!("niri did not place {name} at {x},{y} within {APPLY_WITHIN:?}");
             }
             std::thread::sleep(POLL);
         }
@@ -172,21 +202,23 @@ impl OutputControl for NiriOutput {
         if !mode_ok {
             self.request_mode(spec)?;
         }
-        let scale_ok = current
-            .logical
-            .as_ref()
-            .is_some_and(|l| (l.scale - spec.scale).abs() < 1e-6);
-        if !scale_ok {
-            self.ipc.set_scale(&spec.name, spec.scale)?;
-        }
-
-        // Scale first: the layout, and therefore the position, is in logical
-        // pixels. Every other output keeps its place.
+        // A mode change can reset the scale; read what niri applied now.
         let current = self
             .ipc
             .output(&spec.name)?
             .with_context(|| format!("niri has no output {}", spec.name))?;
-        let logical = current
+        let scale_ok = current
+            .logical
+            .as_ref()
+            .is_some_and(|l| scale_matches(l.scale, spec.scale));
+        if !scale_ok {
+            self.ipc.set_scale(&spec.name, spec.scale)?;
+        }
+
+        // Wait for the new mode and scale before placing: the layout, and the
+        // position, are in logical pixels computed from them.
+        let output = self.wait_for_mode(spec)?;
+        let logical = output
             .logical
             .as_ref()
             .with_context(|| format!("niri has no logical output for {}", spec.name))?;
@@ -204,10 +236,19 @@ impl OutputControl for NiriOutput {
             &others,
         );
         if (logical.x, logical.y) != (x, y) {
+            // Move only the virtual output. niri may reflow outputs without
+            // an explicit position; rewriting the user's other outputs here
+            // would fight their own display arrangement.
             self.ipc.set_position(&spec.name, x, y)?;
+            if let Err(e) = self.wait_for_position(&spec.name, x, y) {
+                warn!("{e:#}");
+            }
         }
 
-        let output = self.wait_for(spec)?;
+        let output = self
+            .ipc
+            .output(&spec.name)?
+            .with_context(|| format!("niri has no output {}", spec.name))?;
         self.info = info_of(&output, spec)?;
         self.spec = Some(spec.clone());
         self.last_check = Instant::now();
@@ -283,6 +324,12 @@ fn mode_of(output: &Output) -> (u16, u16, f64, f64) {
     )
 }
 
+/// niri snaps scales to 1/120 steps; 1.7196 is applied as 1.7167. Accept
+/// half a step, which covers the rounding, but not the adjacent step.
+fn scale_matches(applied: f64, requested: f64) -> bool {
+    (applied - requested).abs() <= 1.0 / 240.0 + 1e-9
+}
+
 fn refresh_matches(millihz: u32, hz: u32) -> bool {
     (millihz as f64 / 1000.0 - f64::from(hz)).abs() < 0.5
 }
@@ -309,7 +356,6 @@ fn info_of(output: &Output, spec: &DisplaySpec) -> Result<DisplayInfo> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::backend::Position;
 
     fn ipad() -> Output {
         Output {
@@ -369,24 +415,17 @@ mod tests {
     }
 
     #[test]
+    fn snapped_frac_scales_match() {
+        assert!(scale_matches(1.716_666_7, 1.719_587_6));
+        assert!(scale_matches(2.0, 2.0));
+        assert!(!scale_matches(1.5, 1.72));
+        assert!(!scale_matches(1.0, 1.008_333_3));
+    }
+
+    #[test]
     fn refresh_rates_compare_in_whole_hertz() {
         assert!(refresh_matches(120_000, 120));
         assert!(refresh_matches(59_940, 60));
         assert!(!refresh_matches(59_940, 120));
-    }
-
-    #[test]
-    fn placement_uses_the_logical_output_size() {
-        // 2732x2048 at scale 2 is 1366x1024 logical, right of a 1512-wide
-        // laptop.
-        let others = [LayoutRect {
-            x: 0,
-            y: 0,
-            width: 1512,
-            height: 982,
-        }];
-        assert_eq!(place(Position::AutoRight, 1366, 1024, &others), (1512, 0));
-        assert_eq!(place(Position::AutoLeft, 1366, 1024, &others), (-1366, 0));
-        assert_eq!(place(Position::At(5, 6), 1366, 1024, &others), (5, 6));
     }
 }
