@@ -191,7 +191,7 @@ reports the permission. The pen is aimed at the streamed display through your
 desktop layout automatically; this is tested on niri, while Hyprland and Sway
 are expected to map absolute tablets the same way but were not run with a
 Pencil. The map is fixed when the session starts, so reconnect after moving
-displays. If niri's config pins tablets globally
+displays. If your niri config maps tablets to a specific output
 (`input { tablet { map-to-output "od-xxxxxx" } }`), remove or redirect that
 rule.
 
