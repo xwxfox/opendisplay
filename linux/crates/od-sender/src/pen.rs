@@ -28,6 +28,7 @@ pub const DEVICE_NAME: &str = "OpenDisplay Pen";
 const RANGE: i32 = 65_535;
 /// ABS_DISTANCE reported in hover; any positive value means "not touching".
 const HOVER_DISTANCE: i32 = 50;
+const TILT_UNITS_PER_RADIAN: i32 = 57;
 /// Physical width libinput reports for the tablet, in millimetres. The
 /// height follows the output's aspect ratio, so niri's aspect-ratio
 /// correction is the identity.
@@ -315,6 +316,9 @@ impl State {
     pub fn proximity(&mut self, p: &Proximity) -> Vec<Change> {
         let mut out = Vec::new();
         if p.entering {
+            if self.down {
+                return out;
+            }
             self.enter(&mut out);
             let (x, y) = self.map.point(p.x, p.y);
             out.extend([
@@ -443,8 +447,8 @@ impl Device {
             (ABS_Z, AbsInfo::new(0, 3600, 10)),
             (ABS_PRESSURE, AbsInfo::new(0, RANGE, 0)),
             (ABS_DISTANCE, AbsInfo::new(0, 255, 0)),
-            (ABS_TILT_X, AbsInfo::new(-90, 90, 0)),
-            (ABS_TILT_Y, AbsInfo::new(-90, 90, 0)),
+            (ABS_TILT_X, AbsInfo::new(-90, 90, TILT_UNITS_PER_RADIAN)),
+            (ABS_TILT_Y, AbsInfo::new(-90, 90, TILT_UNITS_PER_RADIAN)),
         ] {
             set_bit(fd, UI_SET_ABSBIT, code)?;
             let setup = AbsSetup {
@@ -625,15 +629,24 @@ impl Pen {
     }
 
     pub fn pencil(&mut self, p: &Pencil) -> io::Result<()> {
-        self.device.emit(&self.state.pencil(p))
+        let changes = self.state.pencil(p);
+        debug!(
+            "INJECT pen phase={:?} x={:.4} y={:.4} p={:.4} az={:.3} alt={:.3} rot={:.3} -> {:?}",
+            p.phase, p.x, p.y, p.pressure, p.azimuth, p.altitude, p.rotation, changes
+        );
+        self.device.emit(&changes)
     }
 
     pub fn pencil_button(&mut self, p: &PencilButton) -> io::Result<()> {
-        self.device.emit(&self.state.pencil_button(p))
+        let changes = self.state.pencil_button(p);
+        debug!("INJECT penButton {p:?} -> {changes:?}");
+        self.device.emit(&changes)
     }
 
     pub fn proximity(&mut self, p: &Proximity) -> io::Result<()> {
-        self.device.emit(&self.state.proximity(p))
+        let changes = self.state.proximity(p);
+        debug!("INJECT proximity {p:?} -> {changes:?}");
+        self.device.emit(&changes)
     }
 }
 
@@ -749,6 +762,8 @@ mod tests {
         assert_eq!(pressed(&down, Button::Touch), Some(true));
         assert_eq!(at(&down, Axis::Pressure), Some(39_321));
         assert_eq!(at(&down, Axis::Distance), Some(0));
+
+        assert!(st.proximity(&Proximity { entering: true, x: 0.3, y: 0.4 }).is_empty());
 
         let moved = st.pencil(&pencil(PencilPhase::Move, 0.5, 0.5, 0.8));
         assert_eq!(pressed(&moved, Button::Touch), None);

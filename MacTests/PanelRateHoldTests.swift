@@ -102,9 +102,9 @@ final class PanelRateHoldTests: XCTestCase {
     private var time: TimeInterval = 1000
     private var lowPowerMode = false
 
-    private func makeHold(isForegroundNow: Bool = true, isPhone: Bool = true) -> PanelRateHold {
+    private func makeHold(isForegroundNow: Bool = true, supportsRateHold: Bool = true) -> PanelRateHold {
         let hold = PanelRateHold(
-            isPhone: isPhone,
+            supportsRateHold: supportsRateHold,
             makeLink: { [links] in links.make() },
             makeTimer: { [timers] interval, handler in
                 XCTAssertEqual(interval, PanelRateHold.idleCheckInterval)
@@ -163,19 +163,19 @@ final class PanelRateHoldTests: XCTestCase {
 
     func testOnlyScreensFasterThan60HzGetALink() {
         for rate in [0, 30, 60, 61, 62] {
-            XCTAssertFalse(PanelRateHold.wantsLink(panelRate: rate, isPhone: true), "\(rate) Hz")
+            XCTAssertFalse(PanelRateHold.wantsLink(panelRate: rate, supportsRateHold: true), "\(rate) Hz")
         }
         for rate in [63, 90, 120, 144] {
-            XCTAssertTrue(PanelRateHold.wantsLink(panelRate: rate, isPhone: true), "\(rate) Hz")
+            XCTAssertTrue(PanelRateHold.wantsLink(panelRate: rate, supportsRateHold: true), "\(rate) Hz")
         }
     }
 
     /// Measured on an iPhone only: a ProMotion iPad keeps today's behaviour
     /// until one has been measured.
     func testAProMotionIPadGetsNoLink() {
-        XCTAssertFalse(PanelRateHold.wantsLink(panelRate: 120, isPhone: false))
+        XCTAssertFalse(PanelRateHold.wantsLink(panelRate: 120, supportsRateHold: false))
 
-        let hold = makeHold(isPhone: false)
+        let hold = makeHold(supportsRateHold: false)
         hold.panelRate = 120
         stream(hold, seconds: 1)
         center.post(name: background, object: nil)
@@ -614,7 +614,7 @@ final class PanelRateHoldTests: XCTestCase {
     // MARK: The real timer
 
     func testTheMainQueueTimerPausesAStillPicture() {
-        let hold = PanelRateHold(isPhone: true, makeLink: { [links] in links.make() })   // real timer, real clock
+        let hold = PanelRateHold(supportsRateHold: true, makeLink: { [links] in links.make() })   // real timer, real clock
         hold.panelRate = 120
         hold.noteFrame()
         hold.noteFrame()

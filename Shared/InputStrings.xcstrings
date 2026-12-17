@@ -19,6 +19,42 @@
         }
       }
     },
+    "Lock trackpad pointer": {
+      "comment": "iPad receiver setting that keeps UIKit pointer lock active for trackpad forwarding; turning it off lets Apple Pencil hover work.",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Lock trackpad pointer"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "锁定触控板指针"
+          }
+        }
+      }
+    },
+    "Turn this off to use Apple Pencil hover while keeping keyboard and trackpad input enabled.": {
+      "comment": "Caption under the Lock trackpad pointer setting.",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Turn this off to use Apple Pencil hover while keeping keyboard and trackpad input enabled."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "关闭后可在保留键盘和触控板输入的同时使用 Apple Pencil 悬停。"
+          }
+        }
+      }
+    },
     "Input": {
       "comment": "Section heading for hardware keyboard and trackpad controls.",
       "extractionState": "manual",

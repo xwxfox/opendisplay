@@ -267,8 +267,15 @@ impl Receiver {
                             y,
                             // §6.1: in the sender's clock, omitted until the offset is known.
                             t: sess.clock().to_sender(local_ms),
+                            button: None,
                         }),
-                        UserInput::Scroll { dx, dy } => ControlMessage::Scroll(Scroll { dx, dy }),
+                        UserInput::Scroll { dx, dy } => ControlMessage::Scroll(Scroll {
+                            dx,
+                            dy,
+                            phase: None,
+                            x: None,
+                            y: None,
+                        }),
                     };
                     debug!("input {msg:?}");
                     vec![sess.control(&msg)]

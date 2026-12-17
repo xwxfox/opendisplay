@@ -137,18 +137,22 @@ if [ -w /dev/uinput ]; then
   echo "--- pen device"
   "$sender" dev pen --hold 2 > "$logdir/pen.log" 2>&1 &
   pen_pid=$!
-  seen=
+  pen_sysfs=
   for _ in $(seq 50); do
-    if grep -qsx "OpenDisplay Pen" /sys/class/input/input*/name; then seen=1; break; fi
+    event="$(sed -n 's/.*pen device at \/dev\/input\/\(event[0-9][0-9]*\);.*/\1/p' "$logdir/pen.log" | head -n 1)"
+    if [ -n "$event" ] && grep -qsx "OpenDisplay Pen" "/sys/class/input/$event/device/name"; then
+      pen_sysfs="$(readlink -f "/sys/class/input/$event/device")"
+      break
+    fi
     sleep 0.1
   done
   wait "$pen_pid" || { cat "$logdir/pen.log"; echo "dev pen failed"; exit 1; }
-  [ -n "$seen" ] || { cat "$logdir/pen.log"; echo "the pen device never appeared"; exit 1; }
+  [ -n "$pen_sysfs" ] || { cat "$logdir/pen.log"; echo "the pen device never appeared"; exit 1; }
   for _ in $(seq 20); do
-    grep -qsx "OpenDisplay Pen" /sys/class/input/input*/name || break
+    [ -d "$pen_sysfs" ] || break
     sleep 0.05
   done
-  if grep -qsx "OpenDisplay Pen" /sys/class/input/input*/name; then
+  if [ -d "$pen_sysfs" ]; then
     echo "the pen device outlived its sender"
     exit 1
   fi

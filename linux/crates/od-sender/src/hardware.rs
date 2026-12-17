@@ -15,7 +15,7 @@ use std::os::fd::AsRawFd;
 
 use opendisplay_proto::control::{
     GestureEvent, HardwareKey, HardwarePointer, HardwareScroll, PreciseScroll, RelativePointer,
-    Scroll,
+    Scroll, Touch, TouchPhase,
 };
 use tracing::{debug, warn};
 
@@ -256,11 +256,14 @@ impl Keyboard {
         };
         if down {
             if !self.pressed.insert(code) {
+                debug!("INJECT key hid=0x{usage:04x} evdev={code} down ignored duplicate");
                 return Ok(());
             }
         } else if !self.pressed.remove(&code) {
+            debug!("INJECT key hid=0x{usage:04x} evdev={code} up ignored orphan");
             return Ok(());
         }
+        debug!("INJECT key hid=0x{usage:04x} evdev={code} down={down}");
         self.device.emit(&[(EV_KEY, code, i32::from(down))])
     }
 
@@ -384,14 +387,21 @@ impl Mouse {
 struct Touchscreen {
     device: Device,
     map: pen::Map,
+    aspect: f64,
     active: bool,
+    contacts: u8,
     center: (f64, f64),
     spread: f64,
     angle: f64,
+    /// A contact change is waiting for the batch flush: the input thread drains all
+    /// queued control messages before writing one touchscreen report, so pan + pinch
+    /// + rotate arriving from the iPad together become one uinput frame instead of three.
+    dirty: bool,
+    last: Option<(bool, u8, f64, f64, f64, f64)>,
 }
 
 impl Touchscreen {
-    fn open(map: pen::Map) -> io::Result<Self> {
+    fn open(map: pen::Map, aspect: f64) -> io::Result<Self> {
         let mut abs = vec![
             (ABS_MT_SLOT, AbsInfo::new(0, 1)),
             (ABS_MT_TRACKING_ID, AbsInfo::new(-1, 65535)),
@@ -413,24 +423,60 @@ impl Touchscreen {
         Ok(Self {
             device,
             map,
+            aspect: if aspect.is_finite() && aspect > 0.0 {
+                aspect.clamp(0.1, 10.0)
+            } else {
+                4.0 / 3.0
+            },
             active: false,
+            contacts: 0,
             center: (0.5, 0.5),
             spread: 0.08,
             angle: 0.0,
+            dirty: false,
+            last: None,
         })
     }
 
+    /// Two contacts: zoom and rotate. A fresh two-finger gesture starts from
+    /// the neutral spread and angle; adding a second finger to an active
+    /// one-finger pan does too.
     fn begin(&mut self, center: (f64, f64)) -> io::Result<()> {
         self.center = center;
-        if !self.active {
-            self.active = true;
+        if !self.active || self.contacts < 2 {
             self.spread = 0.08;
             self.angle = 0.0;
         }
+        self.active = true;
+        self.contacts = 2;
+        self.emit()
+    }
+
+    /// One contact: a touchscreen pan/scroll drag. Desktop touchscreens and
+    /// Krita pan with one finger; two moving contacts are zoom/rotate there.
+    fn single_begin(&mut self, center: (f64, f64)) -> io::Result<()> {
+        self.center = center;
+        if !self.active {
+            self.spread = 0.08;
+            self.angle = 0.0;
+        }
+        self.active = true;
+        self.contacts = 1;
+        self.emit()
+    }
+
+    fn single_move(&mut self, center: (f64, f64)) -> io::Result<()> {
+        if !self.active || self.contacts != 1 {
+            return Ok(());
+        }
+        self.center = center;
         self.emit()
     }
 
     fn move_to(&mut self, center: (f64, f64)) -> io::Result<()> {
+        if !self.active {
+            return Ok(());
+        }
         self.center = center;
         self.emit()
     }
@@ -456,18 +502,51 @@ impl Touchscreen {
             return Ok(());
         }
         self.active = false;
-        self.emit()
+        self.emit()?;
+        self.contacts = 0;
+        self.spread = 0.08;
+        self.angle = 0.0;
+        Ok(())
     }
 
     fn emit(&mut self) -> io::Result<()> {
-        let dx = self.spread * self.angle.cos();
+        self.dirty = true;
+        Ok(())
+    }
+
+    /// Write the latest contact state once for a batch of queued input messages.
+    fn flush(&mut self) -> io::Result<()> {
+        if !self.dirty {
+            return Ok(());
+        }
+        self.dirty = false;
+        let state = (self.active, self.contacts, self.center.0, self.center.1, self.spread, self.angle);
+        if self.last == Some(state) {
+            return Ok(());
+        }
+        self.last = Some(state);
+        // spread is a fraction of the output height; dividing x by the output
+        // aspect keeps the two contacts the same physical distance apart in
+        // every direction, so rotating cannot change their distance and look
+        // like an unintended pinch.
+        let dx = self.spread * self.angle.cos() / self.aspect;
         let dy = self.spread * self.angle.sin();
         let (ax, ay) = self.map.point(self.center.0 - dx, self.center.1 - dy);
         let (bx, by) = self.map.point(self.center.0 + dx, self.center.1 + dy);
+        debug!(
+            "INJECT touchframe active={} contacts={} center=({:.4},{:.4}) spread={:.4} angle={:.2} p0=({ax},{ay}) p1=({bx},{by})",
+            self.active,
+            self.contacts,
+            self.center.0,
+            self.center.1,
+            self.spread,
+            self.angle.to_degrees()
+        );
         let mut events = Vec::with_capacity(16);
         for (slot, x, y) in [(0u16, ax, ay), (1, bx, by)] {
+            let present = self.active && (slot == 0 || self.contacts >= 2);
             events.push((EV_ABS, ABS_MT_SLOT, slot as i32));
-            if self.active {
+            if present {
                 events.push((EV_ABS, ABS_MT_TRACKING_ID, 100 + slot as i32));
                 events.push((EV_ABS, ABS_MT_POSITION_X, x));
                 events.push((EV_ABS, ABS_MT_POSITION_Y, y));
@@ -509,7 +588,7 @@ pub struct Hardware {
 }
 
 impl Hardware {
-    pub fn open(touch_map: Option<pen::Map>) -> Self {
+    pub fn open(touch_map: Option<pen::Map>, aspect: f64) -> Self {
         let keyboard = Keyboard::open()
             .map_err(|e| warn!("keyboard injection unavailable: {e}"))
             .ok();
@@ -517,13 +596,19 @@ impl Hardware {
             .map_err(|e| warn!("mouse injection unavailable: {e}"))
             .ok();
         let touch = touch_map
-            .and_then(|map| match Touchscreen::open(map) {
+            .and_then(|map| match Touchscreen::open(map, aspect) {
                 Ok(t) => Some(t),
                 Err(e) => {
                     warn!("touch injection unavailable: {e}");
                     None
                 }
             });
+        debug!(
+            "hardware opened keyboard={} mouse={} touch={}",
+            keyboard.is_some(),
+            mouse.is_some(),
+            touch.is_some()
+        );
         Self {
             keyboard,
             mouse,
@@ -535,26 +620,53 @@ impl Hardware {
         }
     }
 
+    pub fn has_keyboard(&self) -> bool {
+        self.keyboard.is_some()
+    }
+
+    pub fn has_mouse(&self) -> bool {
+        self.mouse.is_some()
+    }
+
     pub fn has_touch(&self) -> bool {
         self.touch.is_some()
     }
 
     pub fn key(&mut self, input: &HardwareKey) {
+        if linux_key(input.code).is_none() {
+            warn!(
+                "key: unmapped HID usage 0x{:04x} down={} mod={:#x}",
+                input.code, input.down, input.modifiers
+            );
+            return;
+        }
         if let Some(keyboard) = self.keyboard.as_mut() {
             if let Err(e) = keyboard.key(input.code, input.down) {
                 warn!("keyboard: {e}");
             }
+        } else {
+            warn!(
+                "key: keyboard device unavailable HID 0x{:04x} down={}",
+                input.code, input.down
+            );
         }
     }
 
     pub fn pointer(&mut self, input: &HardwarePointer) {
         // The relative path is the one the iPad uses with a trackpad. An
         // absolute pointer still rides the backend's virtual pointer.
-        let _ = input;
+        debug!(
+            "INJECT hardware pointer phase={} x={:.4} y={:.4} button={}",
+            input.phase, input.x, input.y, input.button
+        );
     }
 
     pub fn relative_pointer(&mut self, input: &RelativePointer) {
         let Some(mouse) = self.mouse.as_mut() else { return };
+        debug!(
+            "INJECT uinput relative phase={} dx={:.2} dy={:.2} button={}",
+            input.phase, input.dx, input.dy, input.button
+        );
         if let Err(e) = mouse.motion(input.dx, input.dy) {
             warn!("mouse motion: {e}");
         }
@@ -575,6 +687,10 @@ impl Hardware {
 
     pub fn precise_scroll(&mut self, input: &PreciseScroll) {
         if let Some(mouse) = self.mouse.as_mut() {
+            debug!(
+                "INJECT uinput preciseScroll phase={} dx={:.2} dy={:.2}",
+                input.phase, input.dx, input.dy
+            );
             if let Err(e) = mouse.scroll(input.dx, input.dy, true) {
                 warn!("mouse scroll: {e}");
             }
@@ -583,26 +699,81 @@ impl Hardware {
 
     pub fn hardware_scroll(&mut self, input: &HardwareScroll) {
         if let Some(mouse) = self.mouse.as_mut() {
+            debug!(
+                "INJECT uinput hardwareScroll dx={:.2} dy={:.2}",
+                input.dx, input.dy
+            );
             if let Err(e) = mouse.scroll(input.dx, input.dy, false) {
                 warn!("mouse scroll: {e}");
             }
         }
     }
 
-    /// Two-finger pan from the iPad. When a virtual touchscreen exists, move
-    /// two real contacts so Krita and other touch-aware canvases see the
-    /// gesture; otherwise the backend's virtual pointer owns scrolling.
+    /// A single finger from the iPad, as one touchscreen contact. Touch in
+    /// the applications is navigation (the pencil paints), so the contact
+    /// reaches them through `wl_touch` instead of a virtual mouse button.
+    pub fn touch(&mut self, input: &Touch) {
+        let center = (input.x.clamp(0.0, 1.0), input.y.clamp(0.0, 1.0));
+        let two_finger = self.panning || self.zoom_active || self.rotate_active;
+        debug!(
+            "INJECT touchscreen finger phase={:?} center=({:.4},{:.4}) two_finger={two_finger} button={:?}",
+            input.phase, center.0, center.1, input.button
+        );
+        if two_finger {
+            return;
+        }
+        let Some(touch) = self.touch.as_mut() else {
+            debug!("INJECT touchscreen finger ignored: no touch device");
+            return;
+        };
+        match input.phase {
+            TouchPhase::Began => {
+                let _ = touch.single_begin(center);
+            }
+            TouchPhase::Moved => {
+                let _ = touch.single_move(center);
+            }
+            TouchPhase::Ended | TouchPhase::Cancelled => {
+                if touch.active && touch.contacts == 1 {
+                    let _ = touch.end();
+                }
+            }
+        }
+    }
+
+    /// Two-finger pan from the iPad. It is two touchscreen contacts moving
+    /// together, the same contact pair pinch/rotation uses with a neutral
+    /// spread and angle, so an application can tell pan (two contacts) from
+    /// a single finger (one contact).
     pub fn scroll(&mut self, input: &Scroll) {
-        let Some(touch) = self.touch.as_mut() else { return };
-        let Some(phase) = input.phase.as_deref() else { return };
+        let Some(phase) = input.phase.as_deref() else {
+            debug!("INJECT scroll missing phase");
+            return;
+        };
         let center = (input.x.unwrap_or(0.5), input.y.unwrap_or(0.5));
+        debug!(
+            "INJECT touch pan phase={phase} center=({:.4},{:.4}) panning={} zoom={} rotate={}",
+            center.0, center.1, self.panning, self.zoom_active, self.rotate_active
+        );
         match phase {
             "began" => {
                 self.panning = true;
-                let _ = touch.begin(center);
+                if let Some(touch) = self.touch.as_mut() {
+                    if self.zoom_active || self.rotate_active {
+                        let _ = touch.move_to(center);
+                    } else {
+                        let _ = touch.begin(center);
+                    }
+                }
             }
             "changed" => {
-                let _ = touch.move_to(center);
+                if let Some(touch) = self.touch.as_mut() {
+                    if touch.active {
+                        let _ = touch.move_to(center);
+                    } else if !self.zoom_active && !self.rotate_active {
+                        let _ = touch.begin(center);
+                    }
+                }
             }
             "ended" | "cancelled" => {
                 self.panning = false;
@@ -617,6 +788,15 @@ impl Hardware {
     /// Control + high-resolution wheel steps for canvas zoom.
     pub fn gesture(&mut self, gesture: &GestureEvent) {
         let center = (gesture.x, gesture.y);
+        debug!(
+            "INJECT touch gesture kind={} phase={} value={:.4} center=({:.4},{:.4}) touch={}",
+            gesture.gesture,
+            gesture.phase,
+            gesture.value,
+            center.0,
+            center.1,
+            self.touch.is_some()
+        );
         if self.touch.is_some() {
             match gesture.gesture.as_str() {
                 "zoom" => match gesture.phase.as_str() {
@@ -628,6 +808,7 @@ impl Hardware {
                     }
                     "changed" => {
                         if let Some(touch) = self.touch.as_mut() {
+                            touch.center = center;
                             let _ = touch.zoom(gesture.value);
                         }
                     }
@@ -646,6 +827,7 @@ impl Hardware {
                     }
                     "changed" => {
                         if let Some(touch) = self.touch.as_mut() {
+                            touch.center = center;
                             let _ = touch.rotate(gesture.value);
                         }
                     }
@@ -655,12 +837,18 @@ impl Hardware {
                     }
                     _ => {}
                 },
-                _ => {}
+                other => debug!("INJECT gesture ignored: unknown kind {other}"),
             }
             return;
         }
-        let Some(keyboard) = self.keyboard.as_mut() else { return };
-        let Some(mouse) = self.mouse.as_mut() else { return };
+        let Some(keyboard) = self.keyboard.as_mut() else {
+            debug!("INJECT gesture fallback: no keyboard");
+            return;
+        };
+        let Some(mouse) = self.mouse.as_mut() else {
+            debug!("INJECT gesture fallback: no mouse");
+            return;
+        };
         match gesture.gesture.as_str() {
             "zoom" => match gesture.phase.as_str() {
                 "began" => {
@@ -696,7 +884,35 @@ impl Hardware {
         }
     }
 
+    /// Emit the touchscreen report for all input commands processed in this batch.
+    pub fn flush_touch(&mut self) {
+        if let Some(touch) = self.touch.as_mut()
+            && let Err(e) = touch.flush()
+        {
+            warn!("touch: {e}");
+        }
+    }
+
+    /// End only touchscreen contacts and gestures. Palm rejection must not
+    /// release keys or mouse buttons the user is still holding.
+    pub fn stop_touch(&mut self) {
+        if let Some(touch) = self.touch.as_mut() {
+            let _ = touch.end();
+        }
+        self.panning = false;
+        self.zoom_active = false;
+        self.rotate_active = false;
+    }
+
     pub fn reset(&mut self) {
+        debug!(
+            "INJECT hardware reset keys={} buttons={} panning={} zoom={} rotate={}",
+            self.keyboard.as_ref().map_or(0, |k| k.pressed.len()),
+            self.mouse.as_ref().map_or(0, |m| m.pressed.len()),
+            self.panning,
+            self.zoom_active,
+            self.rotate_active
+        );
         if let Some(keyboard) = self.keyboard.as_mut() {
             let _ = keyboard.release_all();
         }
@@ -716,6 +932,7 @@ impl Hardware {
 impl Drop for Hardware {
     fn drop(&mut self) {
         self.reset();
+        self.flush_touch();
     }
 }
 

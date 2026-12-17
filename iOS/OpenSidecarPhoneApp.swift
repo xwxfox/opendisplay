@@ -121,6 +121,7 @@ struct ReceiverScreen: View {
     @AppStorage("showAnalytics") private var showAnalytics = false
     @AppStorage("metalRenderer") private var metalRenderer = false
     @AppStorage("hardwareInputEnabled") private var hardwareInputEnabled = true
+    @AppStorage("lockTrackpadPointer") private var lockTrackpadPointer = true
     // First-run onboarding (issue #49): explain the Mac app is required.
     // Shown until either the user dismisses it or the device connects once.
     @AppStorage("hasConnectedBefore") private var hasConnectedBefore = false
@@ -155,7 +156,8 @@ struct ReceiverScreen: View {
                                    receiver: model.receiver,
                                    useMetal: metalRenderer,
                                    hardwareInputEnabled: hardwareInputEnabled && !showSettings
-                                       && !showOnboarding && requiredUpdate == nil)
+                                       && !showOnboarding && requiredUpdate == nil,
+                                   lockTrackpadPointer: lockTrackpadPointer)
                         .id(metalRenderer)   // rebuild the layer tree on toggle
                         .ignoresSafeArea()
                     if showAnalytics {
@@ -413,6 +415,7 @@ struct OnboardingView: View {
 
 struct SettingsView: View {
     @AppStorage("hardwareInputEnabled") private var hardwareInputEnabled = true
+    @AppStorage("lockTrackpadPointer") private var lockTrackpadPointer = true
     @ObservedObject var receiver: StreamReceiver
     @Environment(\.dismiss) private var dismiss
     @AppStorage("showAnalytics") private var showAnalytics = false
@@ -468,6 +471,13 @@ struct SettingsView: View {
 
                 Section {
                     Toggle(String(localized: "Keyboard & trackpad input", table: "InputStrings"), isOn: $hardwareInputEnabled)
+                    if UIDevice.current.userInterfaceIdiom == .pad,
+                       receiver.macSupportsRelativePointer {
+                        Toggle(String(localized: "Lock trackpad pointer", table: "InputStrings"), isOn: $lockTrackpadPointer)
+                        Text(String(localized: "Turn this off to use Apple Pencil hover while keeping keyboard and trackpad input enabled.", table: "InputStrings"))
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
                     KeyboardShortcutSettingsView()
                     TrackpadSettingsView()
                 } header: {
@@ -629,10 +639,13 @@ private struct DeviceNameField: View {
 
 /// Keep shortcut preferences separate from high-frequency receiver statistics.
 struct KeyboardShortcutSettingsView: View {
-    @AppStorage("swapCommandAndOption") private var swapCommandAndOption = false
     @AppStorage("globeAsSuper") private var globeAsSuper = false
+    @AppStorage("swapCommandAndOption") private var swapCommandAndOption = false
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
+            Toggle("Globe key sends Super", isOn: $globeAsSuper)
+            Text("Maps the keyboard's Globe/Fn key to the host's Super (Command on macOS) key. If iPadOS still changes input sources, set Settings > General > Keyboard > Hardware Keyboard > Globe Key to No Action or Guided Access.")
+                .font(.caption).foregroundStyle(.secondary)
             Toggle(String(localized: "Mac shortcut mode", table: "InputStrings"), isOn: $swapCommandAndOption)
             Text(String(localized: "Swap Command and Option only while controlling your Mac. Turn off to restore the usual keys. iPadOS may still reserve its own shortcuts.", table: "InputStrings"))
                 .font(.caption).foregroundStyle(.secondary)
@@ -640,9 +653,6 @@ struct KeyboardShortcutSettingsView: View {
                 Text(String(localized: "Use Option instead of Command for Mac shortcuts: Option-Tab switches Mac apps; Option-Space opens Mac search; Option-C/V copies/pastes. Use Command for Mac Option shortcuts. Shift and Control keep their usual roles.", table: "InputStrings"))
                     .font(.caption)
             }
-            Toggle("Globe key sends Super", isOn: $globeAsSuper)
-            Text("Maps the keyboard's Globe/Fn key to the host's Super (Command on macOS) key. If iPadOS still changes input sources, set Settings > General > Keyboard > Hardware Keyboard > Globe Key to No Action or Guided Access.")
-                .font(.caption).foregroundStyle(.secondary)
         }
     }
 }
@@ -701,6 +711,12 @@ final class ReceiverModel: ObservableObject {
         if let budget = DecodeBudget.maxPixelsPerSecond(model: DecodeBudget.currentModel) {
             receiver.setDecodeBudget(maxPixelsPerSecond: budget)
         }
+        #if DEBUG
+        Task { @MainActor [weak receiver] in
+            guard let receiver else { return }
+            await DebugInputReplay.run(receiver: receiver)
+        }
+        #endif
         let savedName = UserDefaults.standard.string(forKey: "deviceName")
         receiver.serviceName = (savedName?.isEmpty == false) ? savedName! : UIDevice.current.name
         receiver.objectWillChange
@@ -907,6 +923,7 @@ struct VideoLayerView: UIViewRepresentable {
     let receiver: StreamReceiver
     let useMetal: Bool
     let hardwareInputEnabled: Bool
+    let lockTrackpadPointer: Bool
 
     func makeUIView(context: Context) -> VideoView {
         let view = VideoView(frame: .zero)
@@ -915,7 +932,8 @@ struct VideoLayerView: UIViewRepresentable {
         view.isMultipleTouchEnabled = true
         view.receiver = receiver
         view.normalizeHardwarePoint = { [weak view] point in view?.normalized(point) }
-        view.configureHardwareInput(receiver: receiver, enabled: hardwareInputEnabled)
+        view.configureHardwareInput(receiver: receiver, enabled: hardwareInputEnabled,
+                                    lockPointer: lockTrackpadPointer)
 
         Log.info("video view: metal=\(useMetal)")
         if useMetal, let renderer = MetalVideoRenderer() {
@@ -959,21 +977,22 @@ struct VideoLayerView: UIViewRepresentable {
         pan.delegate = view
         view.addGestureRecognizer(pan)
 
+        // UIKit feeds both direct touch and indirect trackpad transforms to
+        // these recognizers. A trackpad transform has no UITouch objects.
         let pinch = UIPinchGestureRecognizer(target: view, action: #selector(VideoView.didPinch(_:)))
-        pinch.allowedTouchTypes = [NSNumber(value: UITouch.TouchType.direct.rawValue)]
-        pinch.delegate = view
-        view.addGestureRecognizer(pinch)
-
         let rotate = UIRotationGestureRecognizer(target: view, action: #selector(VideoView.didRotate(_:)))
-        rotate.allowedTouchTypes = [NSNumber(value: UITouch.TouchType.direct.rawValue)]
-        rotate.delegate = view
-        view.addGestureRecognizer(rotate)
+        for gesture in [pinch, rotate] as [UIGestureRecognizer] {
+            gesture.delegate = view
+            view.addGestureRecognizer(gesture)
+        }
 
-        let twoFingerTap = UITapGestureRecognizer(
-            target: view, action: #selector(VideoView.didTwoFingerTap(_:)))
+        let twoFingerTap = UITapGestureRecognizer(target: view, action: #selector(VideoView.didTwoFingerTap(_:)))
         twoFingerTap.numberOfTouchesRequired = 2
         twoFingerTap.allowedTouchTypes = [NSNumber(value: UITouch.TouchType.direct.rawValue)]
         twoFingerTap.delegate = view
+        for gesture in [pan, pinch, rotate] as [UIGestureRecognizer] {
+            twoFingerTap.require(toFail: gesture)
+        }
         view.addGestureRecognizer(twoFingerTap)
 
         // Local cursor echo: position updates ride the ~2ms control path
@@ -997,7 +1016,8 @@ struct VideoLayerView: UIViewRepresentable {
 
     func updateUIView(_ uiView: VideoView, context: Context) {
         // videoSize arrives after the format description — re-fit the layers.
-        uiView.configureHardwareInput(receiver: receiver, enabled: hardwareInputEnabled)
+        uiView.configureHardwareInput(receiver: receiver, enabled: hardwareInputEnabled,
+                                    lockPointer: lockTrackpadPointer)
         uiView.setNeedsLayout()
     }
 
@@ -1208,151 +1228,139 @@ struct VideoLayerView: UIViewRepresentable {
             touch.type == .pencil
         }
 
-        private var twoFingerActive = false
-        private var pinchActive = false
-        private var rotateActive = false
-        private var panScrolling = false
+        private var panCenter: (x: Double, y: Double)?
+        private var zoomCenter: (x: Double, y: Double)?
+        private var rotationCenter: (x: Double, y: Double)?
         private var lastPan = CGPoint.zero
+        private var lastPinchScale = 1.0
+        private var lastRotation = 0.0
         private var lastNorm: (x: Double, y: Double) = (0.5, 0.5)
 
         func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer,
                                shouldRecognizeSimultaneouslyWith other: UIGestureRecognizer) -> Bool {
-            true
+            let isTransformOrPan: (UIGestureRecognizer) -> Bool = {
+                $0 is UIPinchGestureRecognizer || $0 is UIRotationGestureRecognizer
+                    || ($0 as? UIPanGestureRecognizer)?.minimumNumberOfTouches == 2
+            }
+            return isTransformOrPan(gestureRecognizer) && isTransformOrPan(other)
         }
 
         override func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
-            // Resting fingers while the Pencil is down must never start a
-            // pinch, rotation or scroll gesture.
-            !inputEngine.hasActivePen
-        }
-
-        private func gesturePhase(_ state: UIGestureRecognizer.State) -> String? {
-            switch state {
-            case .began: return "began"
-            case .changed: return "changed"
-            case .ended: return "ended"
-            case .cancelled, .failed: return "cancelled"
-            default: return nil
+            guard gestureRecognizer.delegate === self else { return true }
+            guard !inputEngine.hasActivePen else { return false }
+            if gestureRecognizer is UIPinchGestureRecognizer || gestureRecognizer is UIRotationGestureRecognizer,
+               gestureRecognizer.numberOfTouches == 0 {
+                return forwardsHardwareGestures
             }
+            return true
         }
 
-        private func gesturePoint(_ recognizer: UIGestureRecognizer) -> (x: Double, y: Double)? {
-            normalized(recognizer.location(in: self))
+        private func cancelFingerPress() {
+            if downSent {
+                receiver?.sendTouch(phase: "cancelled", x: lastNorm.x, y: lastNorm.y)
+            }
+            discardPendingDown()
         }
 
         @objc func didTwoFingerPan(_ recognizer: UIPanGestureRecognizer) {
-            guard let video = receiver?.videoSize, video != .zero else { return }
             switch recognizer.state {
             case .began:
-                twoFingerActive = true
-                panScrolling = false
-                lastPan = .zero
-                // macOS delivers scroll to whatever sits under the cursor, and
-                // the cursor no longer follows the fingers now that a press is
-                // withheld until it commits. Put it on the gesture once, up
-                // front, so the scroll lands on the window being touched. Once
-                // only: a real trackpad does not drag the cursor while
-                // scrolling, and moving it mid-gesture would change the target.
-                if let n = normalized(recognizer.location(in: self)) {
-                    lastNorm = n
-                    receiver?.sendTouch(phase: "moved", x: n.x, y: n.y)
-                }
+                guard let center = normalized(recognizer.location(in: self)) else { return }
+                cancelFingerPress()
+                lastPan = recognizer.translation(in: self)
+                panCenter = center
+                receiver?.sendTouch(phase: "moved", x: center.x, y: center.y)
+                receiver?.sendScroll(dx: 0, dy: 0, phase: "began", x: center.x, y: center.y)
             case .changed:
-                let t = recognizer.translation(in: self)
-                let scale = (videoRect()?.width ?? bounds.width) / video.width
-                let dx = (t.x - lastPan.x) / scale
-                let dy = (t.y - lastPan.y) / scale
-                lastPan = t
-                guard dx != 0 || dy != 0 else { return }
-                // Deltas in video pixels, natural-scrolling direction. The
-                // first movement carries "began" so the sender can post a
-                // real trackpad-style scroll instead of wheel ticks. The
-                // center lets a touchscreen-capable sender move two real
-                // contacts under the fingers.
-                let center = normalized(recognizer.location(in: self))
-                receiver?.sendScroll(dx: dx, dy: dy,
-                                     phase: panScrolling ? "changed" : "began",
-                                     x: center?.x, y: center?.y)
-                panScrolling = true
+                guard panCenter != nil, recognizer.numberOfTouches == 2,
+                      let video = receiver?.videoSize, video.width > 0,
+                      let rect = videoRect(), let center = normalized(recognizer.location(in: self))
+                else { return }
+                let translation = recognizer.translation(in: self)
+                let scale = video.width / rect.width
+                receiver?.sendScroll(dx: (translation.x - lastPan.x) * scale,
+                                     dy: (translation.y - lastPan.y) * scale,
+                                     phase: "changed", x: center.x, y: center.y)
+                lastPan = translation
+                panCenter = center
             case .ended, .cancelled, .failed:
-                if panScrolling {
-                    let center = normalized(recognizer.location(in: self))
-                    receiver?.sendScroll(dx: 0, dy: 0,
-                                         phase: recognizer.state == .ended ? "ended" : "cancelled",
-                                         x: center?.x, y: center?.y)
-                }
-                panScrolling = false
-                twoFingerActive = false
+                endPan(phase: recognizer.state == .ended ? "ended" : "cancelled")
             default:
                 break
             }
+        }
+
+        private func endPan(phase: String) {
+            guard let center = panCenter else { return }
+            receiver?.sendScroll(dx: 0, dy: 0, phase: phase, x: center.x, y: center.y)
+            panCenter = nil
         }
 
         @objc func didPinch(_ recognizer: UIPinchGestureRecognizer) {
-            guard receiver?.videoSize != .zero,
-                  !inputEngine.hasActivePen,
-                  let phase = gesturePhase(recognizer.state) else { return }
-            switch recognizer.state {
-            case .began:
-                pinchActive = true
-                recognizer.scale = 1
-                if let n = gesturePoint(recognizer) {
-                    receiver?.sendGesture(kind: "zoom", phase: phase, value: 0,
-                                          x: n.x, y: n.y)
-                }
-            case .changed:
-                let delta = Double(recognizer.scale) - 1
-                recognizer.scale = 1
-                guard abs(delta) > 0.0001, let n = gesturePoint(recognizer) else { return }
-                receiver?.sendGesture(kind: "zoom", phase: phase, value: delta,
-                                      x: n.x, y: n.y)
-            case .ended, .cancelled, .failed:
-                if pinchActive, let n = gesturePoint(recognizer) {
-                    receiver?.sendGesture(kind: "zoom", phase: phase, value: 0,
-                                          x: n.x, y: n.y)
-                }
-                pinchActive = false
-            default:
-                break
+            if recognizer.state == .began { lastPinchScale = 1 }
+            if recognizer.state == .began || recognizer.state == .changed {
+                let scale = Double(recognizer.scale)
+                guard scale.isFinite, scale > 0 else { return }
+                let ratio = scale / lastPinchScale
+                let change = log(ratio)
+                lastPinchScale = scale
+                // Keep each indirect update proportional in both directions.
+                let delta = recognizer.numberOfTouches == 0
+                    ? exp(min(max(change, -0.2), 0.2) * 0.6) - 1
+                    : ratio - 1
+                forwardTransform(recognizer, kind: "zoom", delta: delta, center: &zoomCenter)
+            } else {
+                forwardTransform(recognizer, kind: "zoom", delta: 0, center: &zoomCenter)
             }
-        }
-
-        @objc func didTwoFingerTap(_ recognizer: UITapGestureRecognizer) {
-            guard recognizer.state == .ended,
-                  receiver?.videoSize != .zero,
-                  !inputEngine.hasActivePen,
-                  let n = normalized(recognizer.location(in: self)) else { return }
-            receiver?.sendTouch(phase: "began", x: n.x, y: n.y, button: "right")
-            receiver?.sendTouch(phase: "ended", x: n.x, y: n.y, button: "right")
         }
 
         @objc func didRotate(_ recognizer: UIRotationGestureRecognizer) {
-            guard receiver?.videoSize != .zero,
-                  !inputEngine.hasActivePen,
-                  let phase = gesturePhase(recognizer.state) else { return }
-            switch recognizer.state {
-            case .began:
-                rotateActive = true
-                recognizer.rotation = 0
-                if let n = gesturePoint(recognizer) {
-                    receiver?.sendGesture(kind: "rotate", phase: phase, value: 0,
-                                          x: n.x, y: n.y)
+            let rotation = Double(recognizer.rotation)
+            if recognizer.state == .began { lastRotation = 0 }
+            let delta = (rotation - lastRotation) * 180 / .pi
+            lastRotation = rotation
+            forwardTransform(recognizer, kind: "rotate", delta: delta, center: &rotationCenter)
+        }
+
+        private func forwardTransform(_ gesture: UIGestureRecognizer, kind: String, delta: Double,
+                                      center: inout (x: Double, y: Double)?) {
+            switch gesture.state {
+            case .began, .changed:
+                guard delta.isFinite, delta != 0, !inputEngine.hasActivePen else { return }
+                let point: (x: Double, y: Double)
+                if gesture.numberOfTouches == 0 {
+                    guard forwardsHardwareGestures, let cursor = receiver?.cursorState else { return }
+                    point = center ?? (cursor.visible ? (cursor.x, cursor.y)
+                        : (normalized(gesture.location(in: self)) ?? (0.5, 0.5)))
+                } else {
+                    guard let directPoint = normalized(gesture.location(in: self)) else { return }
+                    point = directPoint
                 }
-            case .changed:
-                let delta = Double(recognizer.rotation) * 180 / .pi
-                recognizer.rotation = 0
-                guard abs(delta) > 0.01, let n = gesturePoint(recognizer) else { return }
-                receiver?.sendGesture(kind: "rotate", phase: phase, value: delta,
-                                      x: n.x, y: n.y)
+                if center == nil {
+                    cancelFingerPress()
+                    receiver?.sendGesture(kind: kind, phase: "began", value: 0, x: point.x, y: point.y)
+                }
+                center = point
+                receiver?.sendGesture(kind: kind, phase: "changed", value: delta, x: point.x, y: point.y)
             case .ended, .cancelled, .failed:
-                if rotateActive, let n = gesturePoint(recognizer) {
-                    receiver?.sendGesture(kind: "rotate", phase: phase, value: 0,
-                                          x: n.x, y: n.y)
-                }
-                rotateActive = false
+                endTransform(kind: kind, phase: gesture.state == .ended ? "ended" : "cancelled", center: &center)
             default:
                 break
             }
+        }
+
+        private func endTransform(kind: String, phase: String, center: inout (x: Double, y: Double)?) {
+            guard let point = center else { return }
+            receiver?.sendGesture(kind: kind, phase: phase, value: 0, x: point.x, y: point.y)
+            center = nil
+        }
+
+        @objc func didTwoFingerTap(_ recognizer: UITapGestureRecognizer) {
+            guard recognizer.state == .ended, !inputEngine.hasActivePen,
+                  let point = normalized(recognizer.location(in: self)) else { return }
+            cancelFingerPress()
+            receiver?.sendTouch(phase: "began", x: point.x, y: point.y, button: "right")
+            receiver?.sendTouch(phase: "ended", x: point.x, y: point.y, button: "right")
         }
 
         // A press is only a click once we know a second finger is not coming.
@@ -1397,12 +1405,9 @@ struct VideoLayerView: UIViewRepresentable {
             guard !fingers.isEmpty else { return }
             // Ignore single-finger events while a two-finger gesture runs,
             // and end the click if a second finger joins mid-press.
-            if twoFingerActive || pinchActive || rotateActive
+            if panCenter != nil || zoomCenter != nil || rotationCenter != nil
                 || (event?.allTouches?.filter { isFinger($0) }.count ?? 1) > 1 {
-                if downSent {
-                    receiver?.sendTouch(phase: "cancelled", x: lastNorm.x, y: lastNorm.y)
-                }
-                discardPendingDown()
+                cancelFingerPress()
                 return
             }
             guard let touch = fingers.first,
@@ -1447,19 +1452,13 @@ struct VideoLayerView: UIViewRepresentable {
             }
 
             if phase == "moved", let event {
-                // Forward every coalesced sample so the Mac gets the full-rate
-                // drag, then UIKit's predicted touch so the cursor leads toward
-                // where the finger will be (~1 frame of perceived latency back;
-                // corrected by the next real sample).
+                // A remote drawing app commits each point to the stroke, so
+                // a predicted position cannot be corrected on the next event.
                 for t in event.samples(for: touch) {
                     if let n = normalized(t.location(in: self)) {
                         lastNorm = n
                         receiver?.sendTouch(phase: "moved", x: n.x, y: n.y)
                     }
-                }
-                if let predicted = event.predictedTouches(for: touch)?.last,
-                   let n = normalized(predicted.location(in: self)) {
-                    receiver?.sendTouch(phase: "moved", x: n.x, y: n.y)
                 }
                 return
             }
@@ -1495,6 +1494,12 @@ struct VideoLayerView: UIViewRepresentable {
 
             if !pencil.isEmpty {
                 if usePencilWire {
+                    if phase == "began" {
+                        cancelFingerPress()
+                        endPan(phase: "cancelled")
+                        endTransform(kind: "zoom", phase: "cancelled", center: &zoomCenter)
+                        endTransform(kind: "rotate", phase: "cancelled", center: &rotationCenter)
+                    }
                     inputEngine.handle(pencil, event: event, ended: ended)
                 } else {
                     sendPencilAsTouch(phase, pencil, event)
@@ -1523,8 +1528,8 @@ struct VideoLayerView: UIViewRepresentable {
 
 // MARK: - Apple Pencil capture
 
-/// Captures Apple Pencil hover and stroke on a host view.
-/// Finger touches stay on VideoView's existing `touch` wire path.
+/// Captures Apple Pencil hover, stroke, double-tap, squeeze and barrel roll on
+/// a host view. Finger touches stay on VideoView's existing `touch` wire path.
 final class InputCaptureEngine: NSObject, UIPencilInteractionDelegate {
     var onPencil: ((_ phase: String, _ x: Double, _ y: Double,
                     _ pressure: Double, _ azimuth: Double, _ altitude: Double,
@@ -1613,6 +1618,7 @@ final class InputCaptureEngine: NSObject, UIPencilInteractionDelegate {
                            didReceiveSqueeze squeeze: UIPencilInteraction.Squeeze) {
         switch squeeze.phase {
         case .began:
+            guard !squeezeDown else { return }
             squeezeDown = true
             sendButton("squeeze", down: true, pose: squeeze.hoverPose)
         case .ended, .cancelled:
@@ -1632,7 +1638,7 @@ final class InputCaptureEngine: NSObject, UIPencilInteractionDelegate {
         var x: Double?
         var y: Double?
         var rotation: Double?
-        if let pose, let view = hostView, let n = normalize?(pose.location) {
+        if let pose, let n = normalize?(pose.location) {
             x = n.x
             y = n.y
             rotation = Double(pose.rollAngle)

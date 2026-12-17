@@ -181,6 +181,8 @@ stream is bounded by the receiver's panel (Balanced and Fast then scale from
 that bound), and on odd-width iPhone panels (1179 pixels) Balanced is 2
 pixels narrower, because presets scale from the even desktop.
 
+**Input extension tiers (pv 4, 5, 6):** Protocol 4 adds hardware keyboard and pointer, `pointerScroll`, `pencilButton`, `gesture` and `inputReset`; protocol 5 adds `pointerRelative`; protocol 6 adds continuous `trackpadScroll`. Both senders and receivers gate each message on the peer's advertised `pv` and keep legacy touch, scroll and Pencil behavior below those tiers. The Linux sender and the Mac sender enforce the same gates in [linux/crates/opendisplay-session/src/sender.rs](linux/crates/opendisplay-session/src/sender.rs) and `Mac/MacSender.swift`; the receiving side also ignores a new message from an older sender. Existing protocol-1, 2 and 3 peers keep working unchanged.
+
 **Not supported / hazards:**
 
 - **Silent breaking changes.** Never change framing or field semantics without
