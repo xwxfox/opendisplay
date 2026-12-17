@@ -58,6 +58,10 @@ pipeline, USB transport, input injection) are already working.
   **tap to click**, **drag to drag**, and **two-finger scroll** that feels
   like a trackpad. (Apple Pencil pressure and tilt work with the Mac and Linux
   senders.)
+- ⌨️ **iPad hardware keyboard and trackpad (preview)** — a Magic Keyboard or
+  trackpad on the iPad can type into and control the sending Mac (and Linux
+  sender), with the Mac owning layout, input methods and key repeat. See
+  [HARDWARE_INPUT.md](HARDWARE_INPUT.md).
 - 🔄 **Portrait or landscape** — rotate the device and the virtual display
   rebuilds itself as a vertical monitor at native resolution.
 - ⚡ **Low-latency pipeline** — hardware H.264 or HEVC encode (VideoToolbox,

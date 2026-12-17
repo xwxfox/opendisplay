@@ -351,41 +351,48 @@ impl SenderSession {
             ControlMessage::Scroll(s) => out.push(SenderAction::Scroll(s)),
             ControlMessage::Pencil(p) => out.push(SenderAction::Pencil(p)),
             ControlMessage::PencilButton(p) => {
-                if self.receiver_pv >= 4 {
+                if self.receiver_pv >= 4 && valid_pencil_button(&p) {
                     out.push(SenderAction::PencilButton(p));
                 }
             }
             ControlMessage::Gesture(g) => {
-                if self.receiver_pv >= 4 {
+                if self.receiver_pv >= 4 && valid_gesture(&g) {
                     out.push(SenderAction::Gesture(g));
                 }
             }
             ControlMessage::Key(k) => {
-                if self.receiver_pv >= 4 {
+                if self.receiver_pv >= 4 && valid_modifiers(k.modifiers) {
                     out.push(SenderAction::Key(k));
                 }
             }
             ControlMessage::Pointer(p) => {
-                if self.receiver_pv >= 4 {
+                if self.receiver_pv >= 4 && valid_pointer(&p) {
                     out.push(SenderAction::Pointer(p));
                 }
             }
             ControlMessage::RelativePointer(p) => {
-                if self.receiver_pv >= 5 {
+                if self.receiver_pv >= 5 && valid_relative(&p) {
                     out.push(SenderAction::RelativePointer(p));
                 }
             }
             ControlMessage::PreciseScroll(s) => {
-                if self.receiver_pv >= 6 {
+                if self.receiver_pv >= 6 && valid_precise_scroll(&s) {
                     out.push(SenderAction::PreciseScroll(s));
                 }
             }
             ControlMessage::HardwareScroll(s) => {
-                if self.receiver_pv >= 4 {
+                if self.receiver_pv >= 4
+                    && valid_scroll(&s.dx, &s.dy)
+                    && valid_modifiers(s.modifiers)
+                {
                     out.push(SenderAction::HardwareScroll(s));
                 }
             }
-            ControlMessage::InputReset => out.push(SenderAction::InputReset),
+            ControlMessage::InputReset => {
+                if self.receiver_pv >= 4 {
+                    out.push(SenderAction::InputReset);
+                }
+            }
             ControlMessage::Proximity(p) => out.push(SenderAction::Proximity(p)),
             ControlMessage::Stats(v) => out.push(SenderAction::Stats(v)),
             ControlMessage::Sleeping => out.push(SenderAction::ReceiverSleeping),
@@ -429,6 +436,64 @@ impl SenderSession {
             out.push(SenderAction::Warn(msg));
         }
     }
+}
+
+fn valid_modifiers(m: u32) -> bool {
+    m & !0x003f_0000 == 0
+}
+
+fn valid_unit(v: f64) -> bool {
+    v.is_finite() && (0.0..=1.0).contains(&v)
+}
+
+fn valid_scroll(dx: &f64, dy: &f64) -> bool {
+    dx.is_finite() && dy.is_finite() && dx.abs() <= 10_000.0 && dy.abs() <= 10_000.0
+}
+
+fn valid_phase(phase: &str) -> bool {
+    matches!(phase, "began" | "moved" | "ended" | "cancelled")
+}
+
+fn valid_pencil_button(p: &PencilButton) -> bool {
+    (p.button == "tap" || p.button == "squeeze")
+        && p.x.is_none_or(valid_unit)
+        && p.y.is_none_or(valid_unit)
+        && p.rotation.is_none_or(f64::is_finite)
+}
+
+fn valid_gesture(g: &GestureEvent) -> bool {
+    matches!(g.gesture.as_str(), "zoom" | "rotate" | "smartZoom")
+        && valid_unit(g.x)
+        && valid_unit(g.y)
+        && g.value.is_finite()
+        && matches!(
+            g.phase.as_str(),
+            "began" | "changed" | "ended" | "cancelled"
+        )
+}
+
+fn valid_pointer(p: &HardwarePointer) -> bool {
+    valid_phase(&p.phase)
+        && valid_unit(p.x)
+        && valid_unit(p.y)
+        && (1..=3).contains(&p.button)
+        && (1..=3).contains(&p.clicks)
+        && valid_modifiers(p.modifiers)
+}
+
+fn valid_relative(p: &RelativePointer) -> bool {
+    valid_phase(&p.phase)
+        && valid_scroll(&p.dx, &p.dy)
+        && (1..=3).contains(&p.button)
+        && (1..=3).contains(&p.clicks)
+        && valid_modifiers(p.modifiers)
+}
+
+fn valid_precise_scroll(s: &PreciseScroll) -> bool {
+    matches!(
+        s.phase.as_str(),
+        "began" | "changed" | "ended" | "cancelled"
+    ) && valid_scroll(&s.dx, &s.dy)
 }
 
 #[cfg(test)]
@@ -533,6 +598,53 @@ mod tests {
                 6,
             ),
         ]
+    }
+
+    #[test]
+    fn invalid_hardware_payloads_are_dropped() {
+        let (mut session, now) = session_at(6);
+        let bad = [
+            ControlMessage::Pointer(HardwarePointer {
+                phase: "began".into(),
+                x: 2.0,
+                y: 0.5,
+                button: 1,
+                clicks: 1,
+                modifiers: 0,
+            }),
+            ControlMessage::RelativePointer(RelativePointer {
+                phase: "moved".into(),
+                dx: 20_000.0,
+                dy: 0.0,
+                button: 1,
+                clicks: 1,
+                modifiers: 0,
+            }),
+            ControlMessage::PreciseScroll(PreciseScroll {
+                dx: 0.0,
+                dy: 20_000.0,
+                modifiers: 0,
+                phase: "changed".into(),
+            }),
+            ControlMessage::Gesture(GestureEvent {
+                gesture: "zoom".into(),
+                phase: "changed".into(),
+                value: 0.5,
+                x: 2.0,
+                y: 0.5,
+            }),
+            ControlMessage::PencilButton(PencilButton {
+                button: "other".into(),
+                down: true,
+                x: Some(0.5),
+                y: Some(0.5),
+                rotation: None,
+            }),
+        ];
+        for message in bad {
+            let out = forward(&mut session, now, message.clone());
+            assert!(out.is_empty(), "{message:?}: {out:?}");
+        }
     }
 
     #[test]

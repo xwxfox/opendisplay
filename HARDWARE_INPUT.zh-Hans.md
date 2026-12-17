@@ -2,6 +2,8 @@
 
 [English](HARDWARE_INPUT.md) | 简体中文
 
+本文是中文摘要；完整行为、构建和设备验收步骤以[英文说明](HARDWARE_INPUT.md)为准。
+
 本地实现基于 `main` 的 `2e74ced51924bbda14a4d897a8459b710b37a7d9`，围绕 [硬件键盘需求 #6](https://github.com/peetzweg/opendisplay/issues/6) 开发。
 已有社区工作包括 kdbhalala 的 [#247](https://github.com/peetzweg/opendisplay/pull/247) 和 Portgas443 的 [#251](https://github.com/peetzweg/opendisplay/pull/251)。本实现独立编写；提交上游前应与这些 PR 协调，并保留原作者署名。
 

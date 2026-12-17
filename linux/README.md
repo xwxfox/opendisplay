@@ -41,8 +41,9 @@ Reports are very welcome ([#299](https://github.com/peetzweg/opendisplay/issues/
 | **Experimental** | **Sway 1.10+**, **KDE Plasma 6.8+** (6.7 and older with the desktop entry in place, see [KDE Plasma](#kde-plasma)), **GNOME 48+** (older GNOME untested). Verified on headless desktops only |
 | **Experimental, patched niri** | **niri with virtual outputs** ([niri PR #3800](https://github.com/niri-wm/niri/pull/3800), not merged): the sender creates and removes the virtual display itself at the receiver's planned output size. Verified headless; see [niri](#niri-virtual-outputs) |
 | **Experimental on X11** | **Any desktop on Xorg** with a free video connector (expected on most Intel and AMD laptops). Tried on KDE Plasma 5.27, Intel Iris Xe, with an iPhone; see [X11](#x11) |
+| **Experimental hardware input** | **iPad hardware keyboard, trackpad, Pencil buttons and gestures** on Hyprland, Sway, niri and X11; KDE Plasma and GNOME still handle only touch and scroll. See [Hardware keyboard and trackpad](#hardware-keyboard-and-trackpad-experimental) |
 | **Existing outputs only** | COSMIC, river, labwc, Wayfire and similar: `od-sender run --output <name>` streams an output you created yourself, if the compositor offers the screen-capture and virtual-pointer protocols `od-sender doctor` lists |
-| **Not supported yet** | Hyprland older than 0.55, Flatpak, SteamOS Gaming Mode, USB cable to Android, HEVC, audio, mirror mode, Apple Pencil double-tap/squeeze/barrel roll, pinch-to-zoom |
+| **Not supported yet** | Hyprland older than 0.55, Flatpak, SteamOS Gaming Mode, USB cable to Android, HEVC, audio, mirror mode |
 
 On an unsupported desktop `od-sender` exits with a message that names what is
 missing.
@@ -433,12 +434,24 @@ test is still needed.
 KDE Plasma and GNOME backends do not map pencil events yet: their input APIs
 carry no pressure.
 
-**Pencil buttons and pinch-to-zoom are not supported yet.** The app has no
-`UIPencilInteraction`, so the Pencil 2 double-tap and Pencil Pro squeeze never
-reach the host (the original Pencil has neither), and it sends `rotation: 0`
-for Pencil Pro barrel roll. Pinch is not in the app or the protocol either:
-two fingers are a scroll pan and `touch` is single-point. Both need an iPad
-app and protocol change.
+**Pencil buttons, barrel roll and pinch-to-zoom** are forwarded by this
+preview: Pencil 2 double-tap and Pencil Pro squeeze arrive as `pencilButton`
+and map to the tablet's stylus buttons, barrel roll is sent in `rotation` and
+applied as `ABS_Z`, and pinch/rotate gestures are recognized on the video
+view. On Linux Wayland pinch and rotation use the niri pointer-pinch IPC when
+available, otherwise virtual touchscreen contacts.
+
+### Hardware keyboard and trackpad (experimental)
+
+The iPad app can forward a physical keyboard and trackpad as `key`, `pointer`
+and `pointerRelative` messages at protocol 4/5, plus `trackpadScroll` at
+protocol 6. Hyprland, Sway, niri and X11 route keys through uinput and pointer
+input through the backend's virtual pointer; KDE Plasma and GNOME still handle
+only touch and scroll. `OD_WAYLAND_TOUCH=direct` routes ordinary single-finger
+touch and two-finger pan through the `OpenDisplay Touch` touchscreen for
+touch-aware apps; button-carrying touches stay on the virtual pointer. This is
+a preview; verify keyboard mappings, shortcuts, pointer lock and gestures on
+your setup. See [HARDWARE_INPUT.md](../HARDWARE_INPUT.md).
 ### niri (virtual outputs)
 
 niri 26.04 cannot create an output on its own. [niri PR

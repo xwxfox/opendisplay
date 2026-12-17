@@ -49,6 +49,8 @@ impl PalmRejection {
             }
             InputCmd::Pencil(p) if p.phase != PencilPhase::Up => true,
             InputCmd::Pencil(_) if !self.explicit => false,
+            InputCmd::PencilButton(_) if !self.explicit => false,
+            InputCmd::PencilButton(_) => self.in_range,
             _ => return false,
         };
         let entered = entering && !self.in_range;
@@ -928,7 +930,7 @@ fn injector_thread(
                                         s.dx / scale,
                                         s.dy / scale,
                                         pinch.scale,
-                                        0.,
+                                        pinch.accum_rotation,
                                     ) {
                                         warn!("niri pinch translation failed: {e:#}");
                                         cancel_pinch(&mut gestures, &mut pinch);

@@ -664,7 +664,8 @@ export default function App() {
               <summary>iPad support?</summary>
               <p>The receiver is a universal iOS app — it runs on iPad today. Run the Mac, an iPhone{" "}
               <em>and</em> an iPad at once for a second and a third screen. Apple Pencil pressure
-              and tilt work with the Mac and Linux senders.</p>
+              and tilt work with the Mac and Linux senders. A preview also forwards a Magic Keyboard
+              and trackpad to the Mac sender (see HARDWARE_INPUT.md in the repository).</p>
             </details>
             <details>
               <summary>How do I get the Android app?</summary>

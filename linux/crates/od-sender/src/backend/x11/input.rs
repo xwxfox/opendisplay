@@ -40,7 +40,7 @@ pub enum Call {
 pub struct Mapper {
     rect: Rect,
     step: f64,
-    pressed: bool,
+    pressed: Option<u8>,
     acc: (f64, f64),
 }
 
@@ -49,7 +49,7 @@ impl Mapper {
         Self {
             rect,
             step: (rect.h as f64 / CLICKS_PER_HEIGHT).max(1.0),
-            pressed: false,
+            pressed: None,
             acc: (0.0, 0.0),
         }
     }
@@ -60,19 +60,54 @@ impl Mapper {
         self.rect.y = y;
     }
 
-    pub fn touch(&mut self, t: &Touch) -> Vec<Call> {
+    fn point(&self, x: f64, y: f64) -> (i32, i32) {
         let r = self.rect;
-        let x = r.x + (t.x.clamp(0.0, 1.0) * (r.w - 1) as f64).round() as i32;
-        let y = r.y + (t.y.clamp(0.0, 1.0) * (r.h - 1) as f64).round() as i32;
+        (
+            r.x + (x.clamp(0.0, 1.0) * (r.w - 1) as f64).round() as i32,
+            r.y + (y.clamp(0.0, 1.0) * (r.h - 1) as f64).round() as i32,
+        )
+    }
+
+    pub fn touch(&mut self, t: &Touch) -> Vec<Call> {
+        let (x, y) = self.point(t.x, t.y);
         let mut out = vec![Call::Motion(x, y)];
+        let button = match t.button.as_deref() {
+            Some("right") => 3,
+            Some("middle") => 2,
+            _ => 1,
+        };
         match t.phase {
-            TouchPhase::Began if !self.pressed => {
-                self.pressed = true;
-                out.push(Call::Button(1, true));
+            TouchPhase::Began if self.pressed.is_none() => {
+                self.pressed = Some(button);
+                out.push(Call::Button(button, true));
             }
-            TouchPhase::Ended | TouchPhase::Cancelled if self.pressed => {
-                self.pressed = false;
-                out.push(Call::Button(1, false));
+            TouchPhase::Ended | TouchPhase::Cancelled if self.pressed.is_some() => {
+                let held = self.pressed.take().unwrap();
+                out.push(Call::Button(held, false));
+            }
+            _ => {}
+        }
+        out
+    }
+
+    /// Absolute pointer/button events (`pointer`): protocol buttons 1 primary,
+    /// 2 secondary, 3 middle map to X11 buttons 1, 3, 2.
+    pub fn pointer(&mut self, p: &HardwarePointer) -> Vec<Call> {
+        let (x, y) = self.point(p.x, p.y);
+        let mut out = vec![Call::Motion(x, y)];
+        let button = match p.button {
+            2 => 3,
+            3 => 2,
+            _ => 1,
+        };
+        match p.phase.as_str() {
+            "began" if self.pressed.is_none() => {
+                self.pressed = Some(button);
+                out.push(Call::Button(button, true));
+            }
+            "ended" | "cancelled" if self.pressed == Some(button) => {
+                self.pressed = None;
+                out.push(Call::Button(button, false));
             }
             _ => {}
         }
@@ -107,11 +142,10 @@ impl Mapper {
     }
 
     pub fn release(&mut self) -> Vec<Call> {
-        if std::mem::take(&mut self.pressed) {
-            vec![Call::Button(1, false)]
-        } else {
-            vec![]
-        }
+        self.pressed
+            .take()
+            .map(|button| vec![Call::Button(button, false)])
+            .unwrap_or_default()
     }
 }
 
@@ -182,10 +216,15 @@ impl XTestInput {
                     }
                 }
             };
-            let mut hardware = Hardware::open(
-                Some(map_for(mapper.rect)),
-                mapper.rect.w as f64 / mapper.rect.h.max(1) as f64,
-            );
+            let mut hardware = if local {
+                Hardware::open(
+                    Some(map_for(mapper.rect)),
+                    mapper.rect.w as f64 / mapper.rect.h.max(1) as f64,
+                )
+            } else {
+                warn!("hardware keyboard/pointer skipped: not a local Xorg session");
+                Hardware::disabled()
+            };
             let send = |c: Call| {
                 let r = match c {
                     Call::Motion(x, y) => conn.xtest_fake_input(
@@ -258,7 +297,10 @@ impl XTestInput {
                         }
                         Cmd::Gesture(g) => hardware.gesture(&g),
                         Cmd::Key(k) => hardware.key(&k),
-                        Cmd::Pointer(p) => hardware.pointer(&p),
+                        Cmd::Pointer(p) => {
+                            flush(&mut calls);
+                            calls.extend(mapper.pointer(&p));
+                        }
                         Cmd::RelativePointer(p) => hardware.relative_pointer(&p),
                         Cmd::PreciseScroll(s) => hardware.precise_scroll(&s),
                         Cmd::HardwareScroll(s) => hardware.hardware_scroll(&s),
@@ -396,6 +438,46 @@ mod tests {
             button: None,
             t: None,
         }
+    }
+
+    #[test]
+    fn pointer_buttons_map_and_release() {
+        let mut m = Mapper::new(R);
+        let right = HardwarePointer {
+            phase: "began".into(),
+            x: 0.5,
+            y: 0.5,
+            button: 2,
+            clicks: 1,
+            modifiers: 0,
+        };
+        assert_eq!(
+            m.pointer(&right),
+            [Call::Motion(3840 + 196, 422), Call::Button(3, true)]
+        );
+        let mut end = right.clone();
+        end.phase = "ended".into();
+        assert_eq!(
+            m.pointer(&end),
+            [Call::Motion(3840 + 196, 422), Call::Button(3, false)]
+        );
+    }
+
+    #[test]
+    fn middle_touch_clicks_button_two() {
+        let mut m = Mapper::new(R);
+        let mut t = touch(TouchPhase::Began, 0.5, 0.5);
+        t.button = Some("middle".into());
+        assert_eq!(
+            m.touch(&t),
+            [Call::Motion(3840 + 196, 422), Call::Button(2, true)]
+        );
+        let mut up = touch(TouchPhase::Ended, 0.5, 0.5);
+        up.button = Some("middle".into());
+        assert_eq!(
+            m.touch(&up),
+            [Call::Motion(3840 + 196, 422), Call::Button(2, false)]
+        );
     }
 
     #[test]

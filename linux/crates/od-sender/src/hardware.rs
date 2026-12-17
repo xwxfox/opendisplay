@@ -14,8 +14,8 @@ use std::io::{self, Write};
 use std::os::fd::AsRawFd;
 
 use opendisplay_proto::control::{
-    GestureEvent, HardwareKey, HardwarePointer, HardwareScroll, PreciseScroll, RelativePointer,
-    Scroll, Touch, TouchPhase,
+    GestureEvent, HardwareKey, HardwareScroll, PreciseScroll, RelativePointer, Scroll, Touch,
+    TouchPhase,
 };
 use tracing::{debug, warn};
 
@@ -240,7 +240,7 @@ struct Keyboard {
 
 impl Keyboard {
     fn open() -> io::Result<Self> {
-        let mut keys: Vec<u16> = (1..=127).collect();
+        let mut keys: Vec<u16> = (1..=127).filter(|&code| code != 116).collect();
         keys.extend(183..=194);
         let device = Device::open("OpenDisplay Keyboard", 0x0103, &keys, &[], &[], &[])?;
         Ok(Self {
@@ -278,6 +278,8 @@ impl Keyboard {
 struct Mouse {
     device: Device,
     pressed: HashSet<u16>,
+    motion_x: f64,
+    motion_y: f64,
     wheel_x: f64,
     wheel_y: f64,
     high_x: f64,
@@ -299,6 +301,8 @@ impl Mouse {
         Ok(Self {
             device,
             pressed: HashSet::new(),
+            motion_x: 0.0,
+            motion_y: 0.0,
             wheel_x: 0.0,
             wheel_y: 0.0,
             high_x: 0.0,
@@ -307,17 +311,24 @@ impl Mouse {
     }
 
     fn motion(&mut self, dx: f64, dy: f64) -> io::Result<()> {
-        if !dx.is_finite() || !dy.is_finite() || (dx == 0.0 && dy == 0.0) {
+        if !dx.is_finite() || !dy.is_finite() {
             return Ok(());
         }
-        let x = dx.round().clamp(-32767.0, 32767.0) as i32;
-        let y = dy.round().clamp(-32767.0, 32767.0) as i32;
+        self.motion_x += dx;
+        self.motion_y += dy;
+        let x = self.motion_x.trunc().clamp(-32767.0, 32767.0) as i32;
+        let y = self.motion_y.trunc().clamp(-32767.0, 32767.0) as i32;
+        self.motion_x -= x as f64;
+        self.motion_y -= y as f64;
         let mut events = Vec::new();
         if x != 0 {
             events.push((EV_REL, REL_X, x));
         }
         if y != 0 {
             events.push((EV_REL, REL_Y, y));
+        }
+        if events.is_empty() {
+            return Ok(());
         }
         self.device.emit(&events)
     }
@@ -594,6 +605,20 @@ pub struct Hardware {
 }
 
 impl Hardware {
+    /// No uinput devices: for a remote display where local input would hit
+    /// the wrong seat.
+    pub fn disabled() -> Self {
+        Self {
+            keyboard: None,
+            mouse: None,
+            touch: None,
+            zooming: false,
+            panning: false,
+            zoom_active: false,
+            rotate_active: false,
+        }
+    }
+
     pub fn open(touch_map: Option<pen::Map>, aspect: f64) -> Self {
         let keyboard = Keyboard::open()
             .map_err(|e| warn!("keyboard injection unavailable: {e}"))
@@ -655,15 +680,6 @@ impl Hardware {
                 input.code, input.down
             );
         }
-    }
-
-    pub fn pointer(&mut self, input: &HardwarePointer) {
-        // The relative path is the one the iPad uses with a trackpad. An
-        // absolute pointer still rides the backend's virtual pointer.
-        debug!(
-            "INJECT hardware pointer phase={} x={:.4} y={:.4} button={}",
-            input.phase, input.x, input.y, input.button
-        );
     }
 
     pub fn relative_pointer(&mut self, input: &RelativePointer) {
@@ -991,7 +1007,6 @@ fn linux_key(usage: u16) -> Option<u16> {
         99 => 83, // keypad .
         100 => 117,
         103 => 127, // Application
-        104 => 116, // Power
         224 => KEY_LEFTCTRL,
         225 => KEY_LEFTSHIFT,
         226 => KEY_LEFTALT,
@@ -1028,5 +1043,6 @@ mod tests {
     fn unknown_usages_are_ignored() {
         assert_eq!(linux_key(0), None);
         assert_eq!(linux_key(0xFFFF), None);
+        assert_eq!(linux_key(104), None); // Power is not forwarded.
     }
 }

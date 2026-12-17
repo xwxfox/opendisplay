@@ -27,6 +27,7 @@ final class InputInjector {
     private let displayID: CGDirectDisplayID
     private var isDown = false
     private var rightDown = false
+    private var middleDown = false
     private var penDown = false
     /// Tablet button bits from Pencil double-tap and squeeze. The tip is bit 0.
     private var penButtons: Int64 = 0
@@ -95,7 +96,9 @@ final class InputInjector {
             y: bounds.origin.y + y * bounds.height
         )
         let right = button == "right"
-        let cgButton: CGMouseButton = right ? .right : .left
+        let middle = button == "middle"
+        let cgButton: CGMouseButton = right ? .right : (middle ? .center : .left)
+        let held = right ? rightDown : (middle ? middleDown : isDown)
 
         let type: CGEventType
         // Click count on the release. A cancel means "a second finger joined,
@@ -108,25 +111,38 @@ final class InputInjector {
         var clickState = 1
         switch phase {
         case "began":
-            guard right ? !rightDown : !isDown else { return }
-            type = right ? .rightMouseDown : .leftMouseDown
-            if right { rightDown = true } else { isDown = true }
-        case "moved":
-            let down = right ? rightDown : isDown
+            guard !held else { return }
             if right {
-                type = down ? .rightMouseDragged : .mouseMoved
+                type = .rightMouseDown
+                rightDown = true
+            } else if middle {
+                type = .otherMouseDown
+                middleDown = true
             } else {
-                type = down ? .leftMouseDragged : .mouseMoved
+                type = .leftMouseDown
+                isDown = true
             }
-        case "ended":
-            guard right ? rightDown : isDown else { return }   // spurious up
-            type = right ? .rightMouseUp : .leftMouseUp
-            if right { rightDown = false } else { isDown = false }
-        case "cancelled":
-            guard right ? rightDown : isDown else { return }
-            type = right ? .rightMouseUp : .leftMouseUp
-            if right { rightDown = false } else { isDown = false }
-            clickState = 0
+        case "moved":
+            if right {
+                type = rightDown ? .rightMouseDragged : .mouseMoved
+            } else if middle {
+                type = middleDown ? .otherMouseDragged : .mouseMoved
+            } else {
+                type = isDown ? .leftMouseDragged : .mouseMoved
+            }
+        case "ended", "cancelled":
+            guard held else { return }
+            if right {
+                type = .rightMouseUp
+                rightDown = false
+            } else if middle {
+                type = .otherMouseUp
+                middleDown = false
+            } else {
+                type = .leftMouseUp
+                isDown = false
+            }
+            if phase == "cancelled" { clickState = 0 }
         default:
             return
         }
@@ -352,6 +368,10 @@ final class InputInjector {
             rightDown = false
             releaseMouse(.right)
         }
+        if middleDown {
+            middleDown = false
+            releaseMouse(.center)
+        }
         if penDown {
             penDown = false
             postTabletPoint(phase: .up, x: nil, y: nil, pressure: 0,
@@ -368,7 +388,12 @@ final class InputInjector {
     }
 
     private func releaseMouse(_ button: CGMouseButton) {
-        let type: CGEventType = button == .right ? .rightMouseUp : .leftMouseUp
+        let type: CGEventType
+        switch button {
+        case .right: type = .rightMouseUp
+        case .center: type = .otherMouseUp
+        default: type = .leftMouseUp
+        }
         guard let event = CGEvent(mouseEventSource: source, mouseType: type,
                                   mouseCursorPosition: currentCursor(),
                                   mouseButton: button) else { return }
