@@ -55,7 +55,7 @@ pub struct BackendArgs {
     #[arg(long, value_name = "NAME")]
     pub output: Option<String>,
     /// Capture protocol: auto (wlr-screencopy on Hyprland < 0.57, else
-    /// ext-image-copy-capture), ext or wlr [default: auto, or the config
+    /// ext-image-copy-capture), ext, ext-gpu or wlr [default: auto, or the config
     /// file's `capture`].
     #[arg(long, value_enum)]
     pub capture: Option<backend::capture::CaptureChoice>,
@@ -113,6 +113,9 @@ enum Cmd {
         /// when its decoder advertises more (never above either).
         #[arg(long)]
         max_fps: Option<f32>,
+        /// Cap the longest edge of a created virtual display in pixels.
+        #[arg(long, value_parser = clap::value_parser!(u32).range(2..))]
+        max_output_edge: Option<u32>,
         /// Output scale: `passthrough` (the receiver's own scale), `mac`
         /// (2 for Retina-class panels, else 1, like the Mac sender) or a
         /// number [default: passthrough, or the config file's].
@@ -380,6 +383,7 @@ fn real_main() -> Result<i32> {
             name,
             bitrate_mbps,
             max_fps,
+            max_output_edge,
             scale,
             threads,
             encoder,
@@ -430,6 +434,7 @@ fn real_main() -> Result<i32> {
                         desktop: desktop::DesktopOptions {
                             scale: eff.scale.unwrap_or_default(),
                             max_fps: max_fps.or(config.max_fps),
+                            max_output_edge: max_output_edge.or(config.max_output_edge),
                         },
                         threads: dev::threads_or_all(threads),
                         encoder: encoder.or(config.encoder).unwrap_or(encoder::Backend::Auto),
